@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - updated `pymodbus` to 3.16
 
+### Removed
+
+- unused dependency `Jinja2`
+
 ### Fixed
 
 - declaration library client uses `urllib` from the standard library instead of `requests`,
