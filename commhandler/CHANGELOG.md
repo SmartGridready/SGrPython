@@ -5,7 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [unreleased]
+
+### Changed
+
+- updated `pymodbus` to 3.16
 
 ### Fixed
 
@@ -15,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of a `KeyError`, when a configuration parameter without default value is not given in the properties
 - REST data points apply the unit conversion multiplicator also to values read with a response query
   (JMESPath expression, JSONata, regular expression, XPath), as they already do for plain responses
+
 
 ## [0.6.1] - 2026-10-28
 
