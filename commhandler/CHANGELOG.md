@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - updated `pymodbus` to 3.16
+- write-only data points (data direction `W`) are not read: `get_value_async()` returns `None`,
+  and `get_values_async()` of functional profiles and devices skips them
 
 ### Removed
 

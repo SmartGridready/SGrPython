@@ -168,6 +168,20 @@ class DataPointProtocol(ABC, Generic[TFpSpec, TDpSpec]):
             raise Exception('missing data direction')
         return self._dp_spec.data_point.data_direction
 
+    def is_write_only(self) -> bool:
+        """
+        Defines if the data point is write-only, i.e. it cannot be read.
+
+        Returns
+        -------
+        bool
+            true if the data direction is write (W), false otherwise
+        """
+        return (
+            self._dp_spec.data_point is not None
+            and self._dp_spec.data_point.data_direction == DataDirectionProduct.W
+        )
+
     def unit(self) -> Units:
         """
         Gets the unit of measurement of the data point.
@@ -263,13 +277,15 @@ class DataPoint(Generic[TFpSpec, TDpSpec]):
         Returns
         -------
         Any
-            the data point value
+            the data point value, None if the data point is write-only
 
         Raises
         ------
         Exception
             when read value is not compatible with data type
         """
+        if self.is_write_only():
+            return None
         value = await self._protocol.get_val(parameters, skip_cache)
         if self._validator.validate(value):
             return value
@@ -317,6 +333,17 @@ class DataPoint(Generic[TFpSpec, TDpSpec]):
             the data point direction
         """
         return self._protocol.direction()
+
+    def is_write_only(self) -> bool:
+        """
+        Defines if the data point is write-only, i.e. it cannot be read.
+
+        Returns
+        -------
+        bool
+            true if the data direction is write (W), false otherwise
+        """
+        return self._protocol.is_write_only()
 
     def data_type(self) -> DataTypes:
         """

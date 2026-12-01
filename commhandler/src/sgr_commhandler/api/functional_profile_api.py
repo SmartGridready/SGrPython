@@ -67,14 +67,17 @@ class FunctionalProfile(Generic[TFpSpec]):
     async def get_values_async(self, parameters: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """
         Gets all data point values of the functional profile asynchronously.
+        Write-only data points are skipped.
 
         Returns
         -------
         dict[str, Any]
-            all data point values by name
+            all readable data point values by name
         """
         data: dict[str, Any] = dict()
         for (key, dp) in self.get_data_points().items():
+            if dp.is_write_only():
+                continue
             try:
                 value = await dp.get_value_async(parameters)
                 data[key[1]] = value
