@@ -13,8 +13,11 @@ from sgr_specification.v0.product.modbus_types import BitOrder, ModbusDataType
 
 from sgr_commhandler.driver.modbus.modbus_helper import (
     AnyModbusClient,
+    decode_bits,
     decode_registers,
-    encode_registers
+    encode_bit,
+    encode_registers,
+    get_bit_address,
 )
 
 
@@ -82,7 +85,7 @@ class SGrModbusClient(ABC):
                 logger.warning('Modbus write did not get response')
 
     async def write_coils(
-        self, slave_id: int, address: int, data_type: ModbusDataType, value: Any
+        self, slave_id: int, address: int, data_type: ModbusDataType, value: Any, bit_rank: Optional[int] = None
     ):
         """
         Encodes value to be written to coil address.
@@ -98,11 +101,12 @@ class SGrModbusClient(ABC):
         value : Any
             The value to be written
         """
-        # TODO implement conversion
-        bits: list[bool] = []
+        bit = encode_bit(value, data_type)
         with self._lock:
-            response = await self._client.write_coils(
-                address+self._addr_offset, bits, device_id=slave_id, no_response_expected=True
+            # Write Single Coil (FC05)
+            response = await self._client.write_coil(
+                get_bit_address(address, self._addr_offset, bit_rank), bit, device_id=slave_id,
+                no_response_expected=False
             )
             if response is not None and response.isError():
                 logger.warning(f'Modbus write exception {response.function_code}')
@@ -176,7 +180,7 @@ class SGrModbusClient(ABC):
             logger.warning('Modbus read did not get response')
 
     async def read_coils(
-        self, slave_id: int, address: int, size: int, data_type: ModbusDataType
+        self, slave_id: int, address: int, size: int, data_type: ModbusDataType, bit_rank: Optional[int] = None
     ) -> Any:
         """
         Reads coils and decodes the value.
@@ -199,18 +203,17 @@ class SGrModbusClient(ABC):
         """
         with self._lock:
             response = await self._client.read_coils(
-                address+self._addr_offset, count=size, device_id=slave_id
+                get_bit_address(address, self._addr_offset, bit_rank), count=max(size, 1), device_id=slave_id
             )
         if response is not None and not response.isError():
-            # TODO implement conversion
-            return response.bits
+            return decode_bits(response.bits, data_type)
         elif response is not None and response.isError():
             logger.warning(f'Modbus read exception {response.function_code}')
         elif response is None:
             logger.warning('Modbus read did not get response')
 
     async def read_discrete_inputs(
-        self, slave_id: int, address: int, size: int, data_type: ModbusDataType
+        self, slave_id: int, address: int, size: int, data_type: ModbusDataType, bit_rank: Optional[int] = None
     ) -> Any:
         """
         Reads discrete inputs and decodes the value.
@@ -233,11 +236,10 @@ class SGrModbusClient(ABC):
         """
         with self._lock:
             response = await self._client.read_discrete_inputs(
-                address+self._addr_offset, count=size, device_id=slave_id
+                get_bit_address(address, self._addr_offset, bit_rank), count=max(size, 1), device_id=slave_id
             )
         if response is not None and not response.isError():
-            # TODO implement conversion
-            return response.bits
+            return decode_bits(response.bits, data_type)
         elif response is not None and response.isError():
             logger.warning(f'Modbus read exception {response.function_code}')
         elif response is None:

@@ -49,6 +49,7 @@ from sgr_commhandler.driver.modbus.shared_client import (
     unregister_shared_client,
 )
 from sgr_commhandler.driver.modbus.modbus_helper import (
+    check_bit_type,
     get_register_count,
     get_type_name,
     get_value_range,
@@ -293,6 +294,12 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
                     f'but Modbus type {get_type_name(self._data_type)} needs {needed_registers}; '
                     f'using the first {needed_registers} registers'
                 )
+        self._bit_rank: Optional[int] = self._dp_spec.modbus_data_point_configuration.bit_rank
+        if self._register_type in (RegisterType.COIL, RegisterType.DISCRETE_INPUT):
+            try:
+                check_bit_type(self._data_type)
+            except ValueError as e:
+                logger.warning(f'data point {self._fp_name}/{self._dp_name}: {e}; reading and writing will fail')
         if is_sized_by_registers(self._data_type) and self._size not in (1, 2, 4):
             logger.warning(
                 f'data point {self._fp_name}/{self._dp_name}: numberOfRegisters is {self._size}, '
@@ -441,7 +448,7 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
             )
 
         return await self._interface.write_data(
-            self._register_type, self._address, self._data_type, value, size=self._size
+            self._register_type, self._address, self._data_type, value, size=self._size, bit_rank=self._bit_rank
         )
 
     def _to_device_number(self, value: Any) -> Any:
@@ -473,7 +480,7 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
     async def get_val(self, parameters: Optional[dict[str, str]] = None, skip_cache: bool = False) -> Any:
         # TODO implement skip_cache
         ret_value = await self._interface.read_data(
-            self._register_type, self._address, self._size, self._data_type
+            self._register_type, self._address, self._size, self._data_type, bit_rank=self._bit_rank
         )
 
         if self._is_enum():
@@ -660,9 +667,11 @@ class SGrModbusInterface(SGrBaseInterface):
         address: int,
         size: int,
         data_type: ModbusDataType,
+        bit_rank: Optional[int] = None,
     ) -> Any:
         """
         Reads data from the given Modbus address(es).
+        The bit rank is used for coils and discrete inputs (bit address = address x 16 + bit rank).
         """
         slave_id = self.slave_id
         if reg_type == RegisterType.INPUT_REGISTER:
@@ -675,11 +684,11 @@ class SGrModbusInterface(SGrBaseInterface):
             )
         elif reg_type == RegisterType.COIL:
             return await self._client_wrapper.client.read_coils(
-                slave_id, address, size, data_type
+                slave_id, address, size, data_type, bit_rank
             )
         elif reg_type == RegisterType.DISCRETE_INPUT:
             return await self._client_wrapper.client.read_discrete_inputs(
-                slave_id, address, size, data_type
+                slave_id, address, size, data_type, bit_rank
             )
         else:
             raise Exception(f'cannot read from register type {reg_type}')
@@ -691,10 +700,12 @@ class SGrModbusInterface(SGrBaseInterface):
         data_type: ModbusDataType,
         value: Any,
         size: Optional[int] = None,
+        bit_rank: Optional[int] = None,
     ):
         """
         Writes data to the given Modbus address(es).
         The number of registers (size) defines the size of enum and bitmap types.
+        The bit rank is used for coils (bit address = address x 16 + bit rank).
         """
         slave_id = self.slave_id
         if reg_type == RegisterType.HOLD_REGISTER:
@@ -703,7 +714,7 @@ class SGrModbusInterface(SGrBaseInterface):
             )
         elif reg_type == RegisterType.COIL:
             await self._client_wrapper.client.write_coils(
-                slave_id, address, data_type, value
+                slave_id, address, data_type, value, bit_rank
             )
         else:
             raise Exception(f'cannot write to register type {reg_type}')

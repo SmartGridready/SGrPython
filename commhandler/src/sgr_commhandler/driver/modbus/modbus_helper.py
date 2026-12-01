@@ -126,6 +126,63 @@ def encode_registers(client: AnyModbusClient,
     return registers
 
 
+def check_bit_type(data_type: ModbusDataType):
+    """
+    Checks that a Modbus data type can be used on coils and discrete inputs.
+
+    Raises
+    ------
+    ValueError
+        if the data type is not boolean
+    """
+    if data_type.boolean is None:
+        raise ValueError(
+            f'Modbus type {get_type_name(data_type)} is not supported on coils and discrete inputs, only boolean'
+        )
+
+
+def decode_bits(bits: list[bool], data_type: ModbusDataType) -> bool:
+    """
+    Converts coils or discrete inputs to a value. Only boolean is supported, using the first bit.
+    """
+    check_bit_type(data_type)
+    if len(bits) == 0:
+        raise ValueError('no coil or discrete input value received')
+    return bool(bits[0])
+
+
+def encode_bit(value: Any, data_type: ModbusDataType) -> bool:
+    """
+    Converts a value to a coil value. Only boolean is supported.
+    """
+    check_bit_type(data_type)
+    return value_util.to_bool(value)
+
+
+def get_bit_address(address: int, addr_offset: int, bit_rank: Optional[int]) -> int:
+    """
+    Gets the protocol address of a coil or discrete input.
+
+    Parameters
+    ----------
+    address : int
+        the address from the EID
+    addr_offset : int
+        the address offset, -1 if the first register address is 1, 0 otherwise
+    bit_rank : Optional[int]
+        the bit rank from the EID; if given, the address is a register address and the
+        bit address is register address x 16 + bit rank
+
+    Returns
+    -------
+    int
+        the protocol address of the bit
+    """
+    if bit_rank is None:
+        return address + addr_offset
+    return (address + addr_offset) * 16 + bit_rank
+
+
 def decode_boolean(register: int, modbus_boolean: ModbusBoolean) -> bool:
     """
     Converts a register value to a boolean, using the optional trueValue and falseValue of the EID.

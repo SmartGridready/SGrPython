@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writing sets the bits of the true literals, unknown literals raise a `ValueError`
 - Modbus dateTime data points, as `datetime` in UTC (naive values are taken as UTC);
   64-bit registers hold epoch milliseconds, smaller registers epoch seconds
+- Modbus coils and discrete inputs use `bitRank` of the EID: if given, the bit address is register address x 16 + bitRank
 
 ### Changed
 
@@ -31,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Modbus coils are written (with Write Single Coil, waiting for the response); previously nothing was written
+- Modbus coils and discrete inputs are read as `bool` from the first bit; previously the list of bits was returned,
+  which made boolean data points always true. Only the Modbus type `boolean` is supported on coils and discrete inputs,
+  other types log a warning when the device is built and raise a `ValueError` when reading or writing
 - Modbus enum data points apply the `hexMask` of the enum before looking up the literal
 - Modbus data points round values to the nearest integer (instead of rounding down) when writing to integer registers,
   also when the value becomes fractional through scaling or unit conversion, which previously failed in `pymodbus`

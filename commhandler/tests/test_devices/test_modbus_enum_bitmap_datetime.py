@@ -47,10 +47,10 @@ class FakeRegisters:
         self.written: list[Any] = []
         self.written_sizes: list[Optional[int]] = []
 
-    async def read_data(self, reg_type, address, size, data_type) -> Any:
+    async def read_data(self, reg_type, address, size, data_type, bit_rank=None) -> Any:
         return self.read_value
 
-    async def write_data(self, reg_type, address, data_type, value, size=None):
+    async def write_data(self, reg_type, address, data_type, value, size=None, bit_rank=None):
         self.written.append(value)
         self.written_sizes.append(size)
 
