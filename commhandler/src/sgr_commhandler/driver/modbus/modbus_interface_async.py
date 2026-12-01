@@ -310,6 +310,10 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
     def _dp_data_type(self) -> Optional[DataTypeProduct]:
         return self._dp_spec.data_point.data_type if self._dp_spec.data_point is not None else None
 
+    def _is_boolean(self) -> bool:
+        dp_type = self._dp_data_type()
+        return self._data_type.boolean is not None or (dp_type is not None and dp_type.boolean is not None)
+
     def _is_enum(self) -> bool:
         dp_type = self._dp_data_type()
         return self._data_type.enum is not None or (dp_type is not None and dp_type.enum is not None)
@@ -483,6 +487,8 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
             self._register_type, self._address, self._size, self._data_type, bit_rank=self._bit_rank
         )
 
+        if self._is_boolean():
+            return value_util.to_bool(ret_value)
         if self._is_enum():
             return self._decode_enum(ret_value)
         if self._is_bitmap():
