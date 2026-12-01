@@ -1,28 +1,130 @@
-from typing import Any, Literal, TypeAlias
+import dataclasses
+from typing import Any, Literal, Optional, TypeAlias
 from pymodbus.client import AsyncModbusTcpClient, AsyncModbusSerialClient
 from pymodbus.client.mixin import ModbusClientMixin
-from sgr_specification.v0.product.modbus_types import ModbusDataType
+from sgr_specification.v0.product.modbus_types import ModbusBoolean, ModbusDataType
+
+from sgr_commhandler.utils import value_util
 
 AnyModbusClient: TypeAlias = AsyncModbusSerialClient | AsyncModbusTcpClient
+
+FLOAT32_MAX = 3.4028234663852886e38
+"""The largest finite value of a 32-bit floating-point number."""
+
+_VALUE_RANGES: dict[str, tuple[float, float]] = {
+    'int8': (-2**7, 2**7 - 1),
+    'int8_u': (0, 2**8 - 1),
+    'int16': (-2**15, 2**15 - 1),
+    'int16_u': (0, 2**16 - 1),
+    'int32': (-2**31, 2**31 - 1),
+    'int32_u': (0, 2**32 - 1),
+    'int64': (-2**63, 2**63 - 1),
+    'int64_u': (0, 2**64 - 1),
+    'float32': (-FLOAT32_MAX, FLOAT32_MAX),
+}
+
+
+def get_type_name(modbus_type: ModbusDataType) -> str:
+    """
+    Gets the name of the Modbus data type that is set, e.g. 'int16_u'.
+    """
+    for f in dataclasses.fields(modbus_type):
+        if getattr(modbus_type, f.name) is not None:
+            return f.name
+    return 'undefined'
+
+
+def get_value_range(modbus_type: ModbusDataType) -> Optional[tuple[float, float]]:
+    """
+    Gets the range of values a Modbus data type can hold.
+
+    Returns
+    -------
+    Optional[tuple[float, float]]
+        the lowest and highest value, None if the type has no numeric range
+    """
+    return _VALUE_RANGES.get(get_type_name(modbus_type))
+
+
+def get_register_count(modbus_type: ModbusDataType) -> Optional[int]:
+    """
+    Gets the number of registers a Modbus data type needs.
+
+    Returns
+    -------
+    Optional[int]
+        the number of registers, None for strings (variable length) and unsupported types
+    """
+    if modbus_type.string is not None:
+        return None
+    try:
+        return get_data_type(modbus_type).value[1]
+    except ValueError:
+        return None
 
 
 def decode_registers(client: AnyModbusClient,
                      registers: list[int], data_type: ModbusDataType,
                      word_order: Literal['big', 'little'] = 'big', byte_order: Literal['big', 'little'] = 'big') -> Any:
+    # use only the registers the data type needs, otherwise pymodbus returns a list of values
+    count = get_register_count(data_type)
+    if count is not None and len(registers) > count:
+        registers = registers[:count]
     if byte_order == 'little':
         for i in range(0, len(registers)):
             registers[i] = change_byte_order(registers[i])
-    return client.convert_from_registers(registers, data_type=get_data_type(data_type), word_order=word_order)
+    value = client.convert_from_registers(registers, data_type=get_data_type(data_type), word_order=word_order)
+    if data_type.int8 is not None or data_type.int8_u is not None:
+        # the value is in the low byte, the high byte is ignored
+        low_byte = int(value) & 0xFF
+        return low_byte - 0x100 if data_type.int8 is not None and low_byte >= 0x80 else low_byte
+    if data_type.boolean is not None:
+        return decode_boolean(int(value), data_type.boolean)
+    return value
 
 
 def encode_registers(client: AnyModbusClient,
                      value: Any, data_type: ModbusDataType,
                      word_order: Literal['big', 'little'] = 'big', byte_order: Literal['big', 'little'] = 'big') -> list[int]:
+    if data_type.boolean is not None:
+        value = encode_boolean(value_util.to_bool(value), data_type.boolean)
+    # int8 is written as int16 (sign-extended), int8U as uint16
     registers = client.convert_to_registers(value, data_type=get_data_type(data_type), word_order=word_order)
     if byte_order == 'little':
         for i in range(0, len(registers)):
             registers[i] = change_byte_order(registers[i])
     return registers
+
+
+def decode_boolean(register: int, modbus_boolean: ModbusBoolean) -> bool:
+    """
+    Converts a register value to a boolean, using the optional trueValue and falseValue of the EID.
+
+    - falseValue defined: any value other than falseValue is true
+    - only trueValue defined: only trueValue is true
+    - none defined: any value other than 0 is true
+    """
+    if modbus_boolean.false_value is not None:
+        return register != modbus_boolean.false_value
+    if modbus_boolean.true_value is not None:
+        return register == modbus_boolean.true_value
+    return register != 0
+
+
+def encode_boolean(value: bool, modbus_boolean: ModbusBoolean) -> int:
+    """
+    Converts a boolean to a register value, using the optional trueValue and falseValue of the EID.
+
+    - true: trueValue if defined, otherwise 1, or 0 if falseValue is 1
+    - false: falseValue if defined, otherwise 0, or 1 if trueValue is 0
+    """
+    if value:
+        if modbus_boolean.true_value is not None:
+            return modbus_boolean.true_value
+        return 0 if modbus_boolean.false_value == 1 else 1
+    if modbus_boolean.false_value is not None:
+        return modbus_boolean.false_value
+    return 1 if modbus_boolean.true_value == 0 else 0
 
 
 def change_byte_order(word: int) -> int:
@@ -41,10 +143,8 @@ def registers_as_hex(registers: list[int]) -> str:
 
 def get_data_type(modbus_type: ModbusDataType) -> ModbusClientMixin.DATATYPE:
     if modbus_type.int8 is not None:
-        # TODO test if this works
         return ModbusClientMixin.DATATYPE.INT16
     elif modbus_type.int8_u is not None:
-        # TODO test if this works
         return ModbusClientMixin.DATATYPE.UINT16
     elif modbus_type.int16 is not None:
         return ModbusClientMixin.DATATYPE.INT16
@@ -63,7 +163,6 @@ def get_data_type(modbus_type: ModbusDataType) -> ModbusClientMixin.DATATYPE:
     elif modbus_type.float64 is not None:
         return ModbusClientMixin.DATATYPE.FLOAT64
     elif modbus_type.boolean is not None:
-        # TODO test if this works
         return ModbusClientMixin.DATATYPE.UINT16
     elif modbus_type.string is not None:
         return ModbusClientMixin.DATATYPE.STRING

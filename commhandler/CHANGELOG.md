@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Modbus data points round values to the nearest integer (instead of rounding down) when writing to integer registers,
+  also when the value becomes fractional through scaling or unit conversion, which previously failed in `pymodbus`
+- Modbus data points of integer type return integers when reading, also when scaling or unit conversion
+  makes the value fractional (rounded to the nearest integer)
+- Modbus data points raise a `ValueError` naming the data point and the allowed range when writing a value
+  that does not fit into the Modbus data type
+- Modbus data points decode only the registers needed by the Modbus data type, instead of returning a list
+  when `numberOfRegisters` is larger, and read the needed registers when it is smaller; both cases log a warning
+- Modbus `int8` and `int8U` values are read from the low byte of the register (`int8` sign-extended),
+  so that e.g. `0x00FF` reads as -1 for `int8`; `int8` is written sign-extended to 16 bits
+- Modbus `boolean` values are read as `bool` and honor `trueValue` and `falseValue` of the EID when reading and writing;
+  the strings `"true"`/`"false"` (case-insensitive) and `"1"`/`"0"` are written as booleans,
+  other strings raise a `ValueError` instead of being written as true
 - declaration library client uses `urllib` from the standard library instead of `requests`,
   which is not a dependency of the package, and its requests time out after 10 seconds
 - messaging data points apply the unit conversion multiplicator also to values read with a response query

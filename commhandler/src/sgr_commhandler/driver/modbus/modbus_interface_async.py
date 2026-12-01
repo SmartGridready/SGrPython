@@ -47,7 +47,13 @@ from sgr_commhandler.driver.modbus.shared_client import (
     register_shared_client,
     unregister_shared_client,
 )
+from sgr_commhandler.driver.modbus.modbus_helper import (
+    get_register_count,
+    get_type_name,
+    get_value_range,
+)
 from sgr_commhandler.utils import value_util
+from sgr_commhandler.utils.value_util import RoundingScheme
 from sgr_commhandler.validators import build_validator
 
 logger = logging.getLogger(__name__)
@@ -263,6 +269,27 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
         else:
             raise ValueError('Modbus register type not defined')
 
+        # the number of registers must match the data type, except for strings
+        needed_registers = get_register_count(self._data_type)
+        if (
+            self._register_type in (RegisterType.HOLD_REGISTER, RegisterType.INPUT_REGISTER)
+            and needed_registers is not None
+            and self._size != needed_registers
+        ):
+            if self._size < needed_registers:
+                logger.warning(
+                    f'data point {self._fp_name}/{self._dp_name}: numberOfRegisters is {self._size}, '
+                    f'but Modbus type {get_type_name(self._data_type)} needs {needed_registers}; '
+                    f'reading {needed_registers} registers'
+                )
+                self._size = needed_registers
+            else:
+                logger.warning(
+                    f'data point {self._fp_name}/{self._dp_name}: numberOfRegisters is {self._size}, '
+                    f'but Modbus type {get_type_name(self._data_type)} needs {needed_registers}; '
+                    f'using the first {needed_registers} registers'
+                )
+
     async def set_val(self, value: Any):
         # special case enum - convert to ordinal
         if self._dp_spec.data_point is not None and self._dp_spec.data_point.data_type is not None and self._dp_spec.data_point.data_type.enum is not None:
@@ -295,15 +322,22 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
             sf = (scaling_factor.multiplicator if scaling_factor.multiplicator is not None else 1) * (pow(10, scaling_factor.powerof10) if scaling_factor.powerof10 is not None else 1)
             value = float(value) / sf
 
-        # round to int if modbus type is int and DP type is not
-        if is_float_type(
-            self._dp_spec.data_point.data_type
-            if self._dp_spec.data_point is not None and self._dp_spec.data_point.data_type is not None else None
-        ) and is_integer_type(
-            self._dp_spec.modbus_data_point_configuration.modbus_data_type
-            if self._dp_spec.modbus_data_point_configuration is not None and self._dp_spec.modbus_data_point_configuration.modbus_data_type is not None else None
+        # round to the nearest int if the modbus type is int, e.g. after scaling or unit conversion
+        if is_integer_type(self._data_type) and not isinstance(value, int):
+            value = value_util.round_to_int(float(value), RoundingScheme.near)
+
+        # check that the value fits into the modbus type
+        value_range = get_value_range(self._data_type)
+        if (
+            value_range is not None
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and not (value_range[0] <= value <= value_range[1])
         ):
-            value = value_util.round_to_int(float(value))
+            raise ValueError(
+                f'value {value} of data point {self._fp_name}/{self._dp_name} is out of range '
+                f'[{value_range[0]}, {value_range[1]}] of Modbus type {get_type_name(self._data_type)}'
+            )
 
         return await self._interface.write_data(
             self._register_type, self._address, self._data_type, value
@@ -332,15 +366,12 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
         if unit_conv_factor is not None:
             ret_value = float(ret_value) * unit_conv_factor
 
-        # round to int if DP type is int and modbus type is not
+        # round to the nearest int if DP type is int, e.g. after scaling or unit conversion
         if is_integer_type(
             self._dp_spec.data_point.data_type
             if self._dp_spec.data_point is not None else None
-        ) and is_float_type(
-            self._dp_spec.modbus_data_point_configuration.modbus_data_type
-            if self._dp_spec.modbus_data_point_configuration is not None else None
-        ):
-            ret_value = value_util.round_to_int(float(ret_value))
+        ) and isinstance(ret_value, float):
+            ret_value = value_util.round_to_int(ret_value, RoundingScheme.near)
 
         # special case enum - convert to literal
         if self._dp_spec.data_point is not None and self._dp_spec.data_point.data_type is not None and self._dp_spec.data_point.data_type.enum is not None:

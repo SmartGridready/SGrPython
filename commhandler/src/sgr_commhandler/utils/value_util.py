@@ -67,3 +67,36 @@ def convert_to_dp_units(value: Any, unit_conv_factor: Optional[float]) -> Any:
         return float(value) * unit_conv_factor
     except (TypeError, ValueError):
         return value
+
+
+def to_bool(value: Any) -> bool:
+    """
+    Converts a value to a boolean.
+
+    Parameters
+    ----------
+    value : Any
+        a bool, a number (0 is false, other numbers are true),
+        or a string "true"/"false"/"1"/"0" (case-insensitive, surrounding whitespace ignored)
+
+    Returns
+    -------
+    bool
+        the boolean value
+
+    Raises
+    ------
+    ValueError
+        if the value cannot be converted to a boolean
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ('true', '1'):
+            return True
+        if text in ('false', '0'):
+            return False
+    raise ValueError(f'cannot convert {value!r} to boolean')

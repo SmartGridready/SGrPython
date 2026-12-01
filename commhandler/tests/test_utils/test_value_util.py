@@ -26,3 +26,20 @@ def test_convert_to_dp_units_not_a_number(value):
 def test_convert_to_dp_units_without_factor():
     assert value_util.convert_to_dp_units(3000.0, None) == 3000.0
     assert value_util.convert_to_dp_units('3000', None) == '3000'
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [
+        (True, True), (False, False), (1, True), (0, False), (2, True),
+        ('true', True), ('false', False), ('TRUE', True), ('False', False), (' true\n', True), ('1', True), ('0', False),
+    ],
+)
+def test_to_bool(value, expected):
+    assert value_util.to_bool(value) is expected
+
+
+@pytest.mark.parametrize('value', ['yes', 'no', '', 'truthy', '2', None])
+def test_to_bool_invalid(value):
+    with pytest.raises(ValueError, match='boolean'):
+        value_util.to_bool(value)
