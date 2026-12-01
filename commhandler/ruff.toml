@@ -1,5 +1,4 @@
 exclude = [
-    "examples",
     ".bzr",
     ".direnv",
     ".eggs",

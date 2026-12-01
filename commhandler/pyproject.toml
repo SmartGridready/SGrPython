@@ -44,7 +44,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.pyright]
-exclude = ["**/node_modules", "**/__pycache__", "examples"]
+exclude = ["**/node_modules", "**/__pycache__"]
 
 [tool.pytest.ini_options]
 pythonpath = [ "src" ]
