@@ -459,13 +459,7 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
         """
         Converts a number to the device value: unit conversion, scaling, and rounding for integer registers.
         """
-        # convert to device units
-        unit_conv_factor = self._dp_spec.data_point.unit_conversion_multiplicator if (
-            self._dp_spec.data_point is not None
-            and self._dp_spec.data_point.unit_conversion_multiplicator is not None
-        ) else None
-        if unit_conv_factor is not None:
-            value = float(value) / unit_conv_factor
+        value = value_util.convert_to_device_units(value, self._unit_conversion_factor())
 
         # scaling
         scaling_factor = self._dp_spec.modbus_attributes.scaling_factor if (
@@ -506,10 +500,7 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
             ret_value = float(ret_value) * sf
 
         # convert to DP units
-        unit_conv_factor = self._dp_spec.data_point.unit_conversion_multiplicator if (
-            self._dp_spec.data_point is not None
-            and self._dp_spec.data_point.unit_conversion_multiplicator is not None
-        ) else None
+        unit_conv_factor = self._unit_conversion_factor()
         if unit_conv_factor is not None:
             ret_value = float(ret_value) * unit_conv_factor
 

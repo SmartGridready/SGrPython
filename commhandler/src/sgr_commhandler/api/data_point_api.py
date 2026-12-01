@@ -99,6 +99,19 @@ class DataPointProtocol(ABC, Generic[TFpSpec, TDpSpec]):
             else None
         )
 
+    def _unit_conversion_factor(self) -> Optional[float]:
+        """
+        Gets the unit conversion multiplicator of the data point.
+
+        Returns
+        -------
+        Optional[float]
+            the multiplicator, or None if the data point has none
+        """
+        if self._dp_spec.data_point is None:
+            return None
+        return self._dp_spec.data_point.unit_conversion_multiplicator
+
     def get_specification(self) -> TDpSpec:
         """
         Gets the data point specification.

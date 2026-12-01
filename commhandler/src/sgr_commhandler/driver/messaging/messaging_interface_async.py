@@ -1,14 +1,8 @@
 import asyncio
-import json
 import logging
-import re
-import jmespath
-import parsel
 from collections.abc import Callable
 from typing import Any, NoReturn, Optional
 
-import jsonata
-from sgr_specification.v0.generic import ResponseQueryType
 from sgr_specification.v0.product import (
     DeviceFrame,
     MessagingDataPoint as MessagingDataPointSpec,
@@ -20,7 +14,7 @@ from sgr_specification.v0.product import (
 )
 
 from sgr_commhandler.api.dynamic_parameter import build_dynamic_parameter_substitutions
-from sgr_commhandler.utils import jmespath_mapping, template, value_util
+from sgr_commhandler.utils import response_query, template, value_util
 from sgr_commhandler.driver.messaging.messaging_filter import (
     MessagingFilter,
     get_messaging_filter
@@ -154,22 +148,8 @@ class MessagingDataPoint(DataPointProtocol[MessagingFunctionalProfileSpec, Messa
         if self._write_cmd is None or self._write_cmd.topic is None:
             raise Exception('No write topic')
 
-        # convert to device units
-        unit_conv_factor = self._dp_spec.data_point.unit_conversion_multiplicator if (
-            self._dp_spec.data_point is not None
-            and self._dp_spec.data_point.unit_conversion_multiplicator is not None
-        ) else None
-        if unit_conv_factor is not None:
-            value = float(value) / unit_conv_factor
-
-        # apply value mappings
-        value = str(value)
-        if self._write_cmd.value_mapping is not None:
-            mappings = self._write_cmd.value_mapping.mapping
-            for m in mappings:
-                if m.generic_value == value:
-                    value = m.device_value
-                    break
+        value = value_util.convert_to_device_units(value, self._unit_conversion_factor())
+        value = value_util.map_to_device(str(value), self._write_cmd.value_mapping)
         # add value to substitutions
         substitutions = {
             'value': value
@@ -187,82 +167,16 @@ class MessagingDataPoint(DataPointProtocol[MessagingFunctionalProfileSpec, Messa
     def unsubscribe(self):  # type: ignore
         self._handle_message = None
 
-    def _convert_to_dp_units(self, value: Any) -> Any:
-        """
-        Converts a value read from the device to the unit of the data point,
-        using the unit conversion multiplicator of the data point.
-        A value that is not a number, e.g. a JSON object, is returned as is.
-        """
-        unit_conv_factor = self._dp_spec.data_point.unit_conversion_multiplicator if (
-            self._dp_spec.data_point is not None
-            and self._dp_spec.data_point.unit_conversion_multiplicator is not None
-        ) else None
-        return value_util.convert_to_dp_units(value, unit_conv_factor)
-
     def _on_message(self, payload: Any):  # type: ignore
-        ret_value: Any
-        if (
-            self._in_cmd is not None
-            and self._in_cmd.response_query is not None
-            and self._in_cmd.response_query.query_type == ResponseQueryType.JMESPATH_EXPRESSION
-        ):
-            # JMESPath expression
-            query_expression = self._in_cmd.response_query.query if self._in_cmd.response_query.query is not None else ''
-            ret_value = self._convert_to_dp_units(jmespath.search(query_expression, json.loads(payload)))
-        elif (
-            self._in_cmd is not None
-            and self._in_cmd.response_query is not None
-            and self._in_cmd.response_query.query_type == ResponseQueryType.JMESPATH_MAPPING
-        ):
-            # JMESPath mappings, only restructure the JSON, the values are not converted
-            mappings = self._in_cmd.response_query.jmes_path_mappings.mapping if self._in_cmd.response_query.jmes_path_mappings is not None else []
-            ret_value = jmespath_mapping.map_json_response(str(payload), mappings)
-        elif (
-            self._in_cmd is not None
-            and self._in_cmd.response_query is not None
-            and self._in_cmd.response_query.query_type == ResponseQueryType.REGULAR_EXPRESSION
-        ):
-            # regex
-            query_expression = self._in_cmd.response_query.query if self._in_cmd.response_query.query is not None else ''
-            query_match = re.match(query_expression, str(payload))
-            ret_value = self._convert_to_dp_units(query_match.group() if query_match is not None else str(payload))
-        elif (
-            self._in_cmd is not None
-            and self._in_cmd.response_query is not None
-            and self._in_cmd.response_query.query_type == ResponseQueryType.XPATH_EXPRESSION
-        ):
-            # XPath expression
-            query_expression = self._in_cmd.response_query.query if self._in_cmd.response_query.query is not None else ''
-            selector = parsel.Selector(str(payload))
-            ret_value = self._convert_to_dp_units(selector.xpath(query_expression).get())
-        elif (
-            self._in_cmd is not None
-            and self._in_cmd.response_query is not None
-            and self._in_cmd.response_query.query_type == ResponseQueryType.JSONATA_EXPRESSION
-        ):
-            # JSONata expression
-            query_expression = self._in_cmd.response_query.query if self._in_cmd.response_query.query is not None else ''
-            expression = jsonata.Jsonata(query_expression)
-            ret_value = self._convert_to_dp_units(expression.evaluate(json.loads(payload)))
-        else:
+        in_cmd = self._in_cmd
+        unit_conv_factor = self._unit_conversion_factor()
+        ret_value = response_query.evaluate(
+            in_cmd.response_query if in_cmd is not None else None, payload, unit_conv_factor
+        )
+        if ret_value is response_query.NO_RESULT:
             # plain response
-            ret_value = str(payload)
-
-            # apply value mappings
-            if self._in_cmd is not None and self._in_cmd.value_mapping is not None:
-                mappings = self._in_cmd.value_mapping.mapping
-                for m in mappings:
-                    if m.device_value == ret_value:
-                        ret_value = str(m.generic_value)
-                        break
-
-            # convert to DP units
-            unit_conv_factor = self._dp_spec.data_point.unit_conversion_multiplicator if (
-                self._dp_spec.data_point is not None
-                and self._dp_spec.data_point.unit_conversion_multiplicator is not None
-            ) else None
-            if unit_conv_factor is not None:
-                ret_value = float(ret_value) * unit_conv_factor
+            ret_value = value_util.map_to_generic(str(payload), in_cmd.value_mapping if in_cmd is not None else None)
+            ret_value = value_util.convert_to_dp_units(ret_value, unit_conv_factor)
 
         # update data point value
         self._cached_value = ret_value

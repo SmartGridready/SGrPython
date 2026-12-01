@@ -69,6 +69,69 @@ def convert_to_dp_units(value: Any, unit_conv_factor: Optional[float]) -> Any:
         return value
 
 
+def convert_to_device_units(value: Any, unit_conv_factor: Optional[float]) -> Any:
+    """
+    Converts a data point value to the unit of the device.
+
+    Parameters
+    ----------
+    value : Any
+        the data point value
+    unit_conv_factor : Optional[float]
+        the unit conversion multiplicator of the data point, if it has one
+
+    Returns
+    -------
+    Any
+        the value divided by the factor, as float, or the value as it is if there is no factor
+    """
+    if unit_conv_factor is None:
+        return value
+    return float(value) / unit_conv_factor
+
+
+def map_to_generic(value: Any, value_mapping: Optional[Any]) -> Any:
+    """
+    Maps a device value to the generic value, using the value mapping of a data point.
+
+    Parameters
+    ----------
+    value : Any
+        the device value
+    value_mapping : Optional[Any]
+        the value mapping of the data point (with a list of `mapping` entries), if it has one
+
+    Returns
+    -------
+    Any
+        the generic value of the first matching entry, or the value as it is
+    """
+    if value_mapping is None:
+        return value
+    return next((m.generic_value for m in value_mapping.mapping if m.device_value == value), value)
+
+
+def map_to_device(value: Any, value_mapping: Optional[Any]) -> Any:
+    """
+    Maps a generic value to the device value, using the value mapping of a data point.
+
+    Parameters
+    ----------
+    value : Any
+        the generic value
+    value_mapping : Optional[Any]
+        the value mapping of the data point (with a list of `mapping` entries), if it has one
+
+    Returns
+    -------
+    Any
+        the device value of the first matching entry, or the value as it is
+    """
+    if value_mapping is None:
+        return value
+    return next((m.device_value for m in value_mapping.mapping if m.generic_value == value), value)
+
+
 def to_bool(value: Any) -> bool:
     """
     Converts a value to a boolean.

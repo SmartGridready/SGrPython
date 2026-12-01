@@ -1,4 +1,7 @@
+from types import SimpleNamespace
+
 import pytest
+from sgr_specification.v0.generic import ValueMapping
 
 from sgr_commhandler.utils import value_util
 
@@ -43,3 +46,38 @@ def test_to_bool(value, expected):
 def test_to_bool_invalid(value):
     with pytest.raises(ValueError, match='boolean'):
         value_util.to_bool(value)
+
+
+"""
+Test conversion of values to the unit of a device.
+"""
+
+
+def test_convert_to_device_units():
+    assert value_util.convert_to_device_units(3.0, 0.001) == pytest.approx(3000.0)
+    assert value_util.convert_to_device_units('3', 0.001) == pytest.approx(3000.0)
+    assert value_util.convert_to_device_units('on', None) == 'on'
+
+
+"""
+Test value mappings between device and generic values.
+"""
+
+_VALUE_MAPPING = SimpleNamespace(mapping=[
+    ValueMapping(generic_value='ON', device_value='1'),
+    ValueMapping(generic_value='OFF', device_value='0'),
+])
+
+
+def test_map_to_generic():
+    assert value_util.map_to_generic('1', _VALUE_MAPPING) == 'ON'
+    assert value_util.map_to_generic('0', _VALUE_MAPPING) == 'OFF'
+    assert value_util.map_to_generic('2', _VALUE_MAPPING) == '2'
+    assert value_util.map_to_generic('1', None) == '1'
+
+
+def test_map_to_device():
+    assert value_util.map_to_device('ON', _VALUE_MAPPING) == '1'
+    assert value_util.map_to_device('OFF', _VALUE_MAPPING) == '0'
+    assert value_util.map_to_device('UNKNOWN', _VALUE_MAPPING) == 'UNKNOWN'
+    assert value_util.map_to_device('ON', None) == 'ON'

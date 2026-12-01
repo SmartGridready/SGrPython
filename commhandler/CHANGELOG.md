@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `get_values_async()` of functional profiles and devices skips them
 - Modbus enum data points accept only literals (strings) when writing; ordinals raise a `ValueError`
 - Modbus enum, bitmap and dateTime data points ignore scaling factors and unit conversion
+- REST and messaging share one response query evaluation (`utils/response_query.py`):
+  - REST regular expressions substitute dynamic parameters `[[name]]` like the other query types
+  - a messaging regular expression that does not match falls back to the plain payload with value mapping, like REST
+  - plain (unqueried) values that are not numbers are no longer converted with the unit conversion multiplicator
+    and are returned as is, instead of raising an error
 
 ### Removed
 

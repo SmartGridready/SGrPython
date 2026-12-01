@@ -4,19 +4,14 @@ Provides the HTTP/REST interface implementation.
 
 import json
 import logging
-import re
 import ssl
 from typing import Any, Optional
 
 import aiohttp
 import certifi
-import jmespath
-import parsel
 from aiohttp import ClientConnectionError, ClientResponseError
 from cachetools import TTLCache
-import jsonata
 from multidict import CIMultiDict
-from sgr_specification.v0.generic.base_types import ResponseQueryType
 from sgr_specification.v0.product import (
     DeviceFrame,
     HeaderList,
@@ -52,7 +47,7 @@ from sgr_commhandler.driver.rest.request import (
 )
 from sgr_commhandler.driver.rest.authentication import setup_authentication
 from sgr_commhandler.validators import build_validator
-from sgr_commhandler.utils import jmespath_mapping, template
+from sgr_commhandler.utils import response_query, value_util
 
 logger = logging.getLogger(__name__)
 
@@ -199,23 +194,6 @@ class RestDataPoint(DataPointProtocol[RestApiFunctionalProfileSpec, RestApiDataP
 
         self._interface = interface
 
-    def _convert_to_dp_units(self, value: Any) -> Any:
-        """
-        Converts a value read from the device to the unit of the data point,
-        using the unit conversion multiplicator of the data point.
-        A value that is not a number, e.g. a JSON object, is returned as is.
-        """
-        unit_conv_factor = self._dp_spec.data_point.unit_conversion_multiplicator if (
-            self._dp_spec.data_point is not None
-            and self._dp_spec.data_point.unit_conversion_multiplicator is not None
-        ) else None
-        if unit_conv_factor is None or isinstance(value, bool):
-            return value
-        try:
-            return float(value) * unit_conv_factor
-        except (TypeError, ValueError):
-            return value
-
     async def get_val(self, parameters: Optional[dict[str, str]] = None, skip_cache: bool = False) -> Any:
         if self._read_call is None:
             raise Exception('No read call')
@@ -227,96 +205,24 @@ class RestDataPoint(DataPointProtocol[RestApiFunctionalProfileSpec, RestApiDataP
         response = await self._interface.execute_request(request, skip_cache)
         if response.body is None:
             return None
-        if (
-            self._read_call.response_query is not None
-            and self._read_call.response_query.query_type == ResponseQueryType.JMESPATH_EXPRESSION
-        ):
-            # JMESPath expression
-            query_expression = template.substitute(
-                self._read_call.response_query.query if self._read_call.response_query.query is not None else '',
-                substitutions
-            )
-            return self._convert_to_dp_units(jmespath.search(query_expression, json.loads(response.body)))
-        elif (
-            self._read_call.response_query is not None
-            and self._read_call.response_query.query_type == ResponseQueryType.JMESPATH_MAPPING
-        ):
-            # JMESPath mappings, only restructure the JSON, the values are not converted
-            mappings = self._read_call.response_query.jmes_path_mappings.mapping if self._read_call.response_query.jmes_path_mappings is not None else []
-            return jmespath_mapping.map_json_response(response.body, mappings)
-        elif (
-            self._read_call.response_query is not None
-            and self._read_call.response_query.query_type == ResponseQueryType.REGULAR_EXPRESSION
-        ):
-            # regex
-            query_expression = self._read_call.response_query.query if self._read_call.response_query.query is not None else ''
-            query_match = re.match(query_expression, response.body)
-            if query_match is not None:
-                return self._convert_to_dp_units(query_match.group())
-        elif (
-            self._read_call.response_query is not None
-            and self._read_call.response_query.query_type == ResponseQueryType.XPATH_EXPRESSION
-        ):
-            # XPath expression
-            query_expression = template.substitute(
-                self._read_call.response_query.query if self._read_call.response_query.query is not None else '',
-                substitutions
-            )
-            selector = parsel.Selector(response.body)
-            return self._convert_to_dp_units(selector.xpath(query_expression).get())
-        elif (
-            self._read_call.response_query is not None
-            and self._read_call.response_query.query_type == ResponseQueryType.JSONATA_EXPRESSION
-        ):
-            # JSONata expression
-            query_expression = template.substitute(
-                self._read_call.response_query.query if self._read_call.response_query.query is not None else '',
-                substitutions
-            )
-            expression = jsonata.Jsonata(query_expression)
-            return self._convert_to_dp_units(expression.evaluate(json.loads(response.body)))
+
+        unit_conv_factor = self._unit_conversion_factor()
+        ret_value = response_query.evaluate(
+            self._read_call.response_query, response.body, unit_conv_factor, substitutions
+        )
+        if ret_value is not response_query.NO_RESULT:
+            return ret_value
 
         # plain response
-        ret_value = response.body
-
-        # apply value mappings
-        if self._read_call.value_mapping is not None:
-            mappings = self._read_call.value_mapping.mapping
-            for m in mappings:
-                if m.device_value == ret_value:
-                    ret_value = m.generic_value
-                    break
-
-        # convert to DP units
-        unit_conv_factor = self._dp_spec.data_point.unit_conversion_multiplicator if (
-            self._dp_spec.data_point is not None
-            and self._dp_spec.data_point.unit_conversion_multiplicator is not None
-        ) else None
-        if unit_conv_factor is not None:
-            ret_value = float(str(ret_value)) * unit_conv_factor
-
-        return ret_value
+        ret_value = value_util.map_to_generic(response.body, self._read_call.value_mapping)
+        return value_util.convert_to_dp_units(ret_value, unit_conv_factor)
 
     async def set_val(self, value: Any):
         if self._write_call is None:
             raise Exception('No write call')
 
-        # convert to device units
-        unit_conv_factor = self._dp_spec.data_point.unit_conversion_multiplicator if (
-            self._dp_spec.data_point is not None
-            and self._dp_spec.data_point.unit_conversion_multiplicator is not None
-        ) else None
-        if unit_conv_factor is not None:
-            value = float(value) / unit_conv_factor
-
-        # apply value mappings
-        value = str(value)
-        if self._read_call.value_mapping is not None:
-            mappings = self._read_call.value_mapping.mapping
-            for m in mappings:
-                if m.generic_value == value:
-                    value = m.device_value
-                    break
+        value = value_util.convert_to_device_units(value, self._unit_conversion_factor())
+        value = value_util.map_to_device(str(value), self._read_call.value_mapping)
         # add value to substitutions
         substitutions = {
             'value': value
