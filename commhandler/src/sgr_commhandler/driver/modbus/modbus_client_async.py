@@ -5,6 +5,7 @@ Provides the Modbus client implementation.
 import logging
 import threading
 from abc import ABC
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal, Optional
 
 from pymodbus import FramerType
@@ -22,6 +23,29 @@ from sgr_commhandler.driver.modbus.modbus_helper import (
 
 
 logger = logging.getLogger(__name__)
+
+
+def _is_read_ok(response: Any) -> bool:
+    """
+    Checks a Modbus read response, logs a warning if there is none or it is an error.
+    """
+    if response is None:
+        logger.warning('Modbus read did not get response')
+        return False
+    if response.isError():
+        logger.warning(f'Modbus read exception {response.function_code}')
+        return False
+    return True
+
+
+def _check_write_response(response: Any):
+    """
+    Checks a Modbus write response, logs a warning if there is none or it is an error.
+    """
+    if response is None:
+        logger.warning('Modbus write did not get response')
+    elif response.isError():
+        logger.warning(f'Modbus write exception {response.function_code}')
 
 
 class SGrModbusClient(ABC):
@@ -45,12 +69,20 @@ class SGrModbusClient(ABC):
             else 'big'
         )
         self._addr_offset: int = addr_offset
+        self._description: str = 'Modbus'
 
-    async def connect(self): ...
+    async def connect(self):
+        with self._lock:
+            await self._client.connect()
+            logger.debug(f'Connected to {self._description}')
 
-    async def disconnect(self): ...
+    async def disconnect(self):
+        with self._lock:
+            self._client.close()
+            logger.debug(f'Disconnected from {self._description}')
 
-    def is_connected(self) -> bool: ...
+    def is_connected(self) -> bool:
+        return self._client.connected
 
     async def write_holding_registers(
         self, slave_id: int, address: int, data_type: ModbusDataType, value: Any, size: Optional[int] = None
@@ -79,10 +111,7 @@ class SGrModbusClient(ABC):
             response = await self._client.write_registers(
                 address+self._addr_offset, registers, device_id=slave_id, no_response_expected=False
             )
-            if response is not None and response.isError():
-                logger.warning(f'Modbus write exception {response.function_code}')
-            elif response is None:
-                logger.warning('Modbus write did not get response')
+        _check_write_response(response)
 
     async def write_coils(
         self, slave_id: int, address: int, data_type: ModbusDataType, value: Any, bit_rank: Optional[int] = None
@@ -108,10 +137,7 @@ class SGrModbusClient(ABC):
                 get_bit_address(address, self._addr_offset, bit_rank), bit, device_id=slave_id,
                 no_response_expected=False
             )
-            if response is not None and response.isError():
-                logger.warning(f'Modbus write exception {response.function_code}')
-            elif response is None:
-                logger.warning('Modbus write did not get response')
+        _check_write_response(response)
 
     async def read_input_registers(
         self, slave_id: int, address: int, size: int, data_type: ModbusDataType
@@ -135,16 +161,7 @@ class SGrModbusClient(ABC):
         Any
             Decoded value
         """
-        with self._lock:
-            response = await self._client.read_input_registers(
-                address+self._addr_offset, count=size, device_id=slave_id
-            )
-        if response is not None and not response.isError():
-            return decode_registers(self._client, response.registers, data_type, word_order=self._word_order, byte_order=self._byte_order)
-        elif response is not None and response.isError():
-            logger.warning(f'Modbus read exception {response.function_code}')
-        elif response is None:
-            logger.warning('Modbus read did not get response')
+        return await self._read_registers(self._client.read_input_registers, slave_id, address, size, data_type)
 
     async def read_holding_registers(
         self, slave_id: int, address: int, size: int, data_type: ModbusDataType
@@ -168,16 +185,7 @@ class SGrModbusClient(ABC):
         Any
             Decoded value
         """
-        with self._lock:
-            response = await self._client.read_holding_registers(
-                address+self._addr_offset, count=size, device_id=slave_id
-            )
-        if response is not None and not response.isError():
-            return decode_registers(self._client, response.registers, data_type, word_order=self._word_order, byte_order=self._byte_order)
-        elif response is not None and response.isError():
-            logger.warning(f'Modbus read exception {response.function_code}')
-        elif response is None:
-            logger.warning('Modbus read did not get response')
+        return await self._read_registers(self._client.read_holding_registers, slave_id, address, size, data_type)
 
     async def read_coils(
         self, slave_id: int, address: int, size: int, data_type: ModbusDataType, bit_rank: Optional[int] = None
@@ -201,16 +209,7 @@ class SGrModbusClient(ABC):
         Any
             Decoded value
         """
-        with self._lock:
-            response = await self._client.read_coils(
-                get_bit_address(address, self._addr_offset, bit_rank), count=max(size, 1), device_id=slave_id
-            )
-        if response is not None and not response.isError():
-            return decode_bits(response.bits, data_type)
-        elif response is not None and response.isError():
-            logger.warning(f'Modbus read exception {response.function_code}')
-        elif response is None:
-            logger.warning('Modbus read did not get response')
+        return await self._read_bits(self._client.read_coils, slave_id, address, size, data_type, bit_rank)
 
     async def read_discrete_inputs(
         self, slave_id: int, address: int, size: int, data_type: ModbusDataType, bit_rank: Optional[int] = None
@@ -234,16 +233,37 @@ class SGrModbusClient(ABC):
         Any
             Decoded value
         """
+        return await self._read_bits(self._client.read_discrete_inputs, slave_id, address, size, data_type, bit_rank)
+
+    async def _read_registers(
+        self, read_fn: Callable[..., Awaitable[Any]], slave_id: int, address: int, size: int,
+        data_type: ModbusDataType
+    ) -> Any:
+        """
+        Reads registers with the given pymodbus read function and decodes the value.
+        """
         with self._lock:
-            response = await self._client.read_discrete_inputs(
+            response = await read_fn(address+self._addr_offset, count=size, device_id=slave_id)
+        if _is_read_ok(response):
+            return decode_registers(
+                self._client, response.registers, data_type, word_order=self._word_order, byte_order=self._byte_order
+            )
+        return None
+
+    async def _read_bits(
+        self, read_fn: Callable[..., Awaitable[Any]], slave_id: int, address: int, size: int,
+        data_type: ModbusDataType, bit_rank: Optional[int]
+    ) -> Any:
+        """
+        Reads coils or discrete inputs with the given pymodbus read function and decodes the value.
+        """
+        with self._lock:
+            response = await read_fn(
                 get_bit_address(address, self._addr_offset, bit_rank), count=max(size, 1), device_id=slave_id
             )
-        if response is not None and not response.isError():
+        if _is_read_ok(response):
             return decode_bits(response.bits, data_type)
-        elif response is not None and response.isError():
-            logger.warning(f'Modbus read exception {response.function_code}')
-        elif response is None:
-            logger.warning('Modbus read did not get response')
+        return None
 
 
 class SGrModbusTCPClient(SGrModbusClient):
@@ -280,19 +300,7 @@ class SGrModbusTCPClient(SGrModbusClient):
         """
         self._ip = ip
         self._port = port
-
-    async def connect(self):
-        with self._lock:
-            await self._client.connect()
-            logger.debug('Connected to ModbusTCP on ip: ' + self._ip)
-
-    async def disconnect(self):
-        with self._lock:
-            self._client.close()
-            logger.debug('Disconnected from ModbusTCP on ip: ' + self._ip)
-
-    def is_connected(self) -> bool:
-        return self._client.connected
+        self._description = f'ModbusTCP on ip: {ip}'
 
 
 class SGrModbusRTUClient(SGrModbusClient):
@@ -326,21 +334,4 @@ class SGrModbusRTUClient(SGrModbusClient):
             The address offset
         """
         self._serial_port = serial_port
-
-    async def connect(self):
-        with self._lock:
-            await self._client.connect()
-            logger.debug(
-                'Connected to ModbusRTU on serial port: ' + self._serial_port
-            )
-
-    async def disconnect(self):
-        with self._lock:
-            self._client.close()
-            logger.debug(
-                'Disconnected from ModbusRTU on serial port: '
-                + self._serial_port
-            )
-
-    def is_connected(self) -> bool:
-        return self._client.connected
+        self._description = f'ModbusRTU on serial port: {serial_port}'

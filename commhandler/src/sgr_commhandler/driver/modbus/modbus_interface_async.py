@@ -282,18 +282,10 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
             and self._size != needed_registers
         ):
             if self._size < needed_registers:
-                logger.warning(
-                    f'data point {self._fp_name}/{self._dp_name}: numberOfRegisters is {self._size}, '
-                    f'but Modbus type {get_type_name(self._data_type)} needs {needed_registers}; '
-                    f'reading {needed_registers} registers'
-                )
+                self._warn_register_count(str(needed_registers), f'reading {needed_registers} registers')
                 self._size = needed_registers
             else:
-                logger.warning(
-                    f'data point {self._fp_name}/{self._dp_name}: numberOfRegisters is {self._size}, '
-                    f'but Modbus type {get_type_name(self._data_type)} needs {needed_registers}; '
-                    f'using the first {needed_registers} registers'
-                )
+                self._warn_register_count(str(needed_registers), f'using the first {needed_registers} registers')
         self._bit_rank: Optional[int] = self._dp_spec.modbus_data_point_configuration.bit_rank
         if self._register_type in (RegisterType.COIL, RegisterType.DISCRETE_INPUT):
             try:
@@ -301,40 +293,56 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
             except ValueError as e:
                 logger.warning(f'data point {self._fp_name}/{self._dp_name}: {e}; reading and writing will fail')
         if is_sized_by_registers(self._data_type) and self._size not in (1, 2, 4):
-            logger.warning(
-                f'data point {self._fp_name}/{self._dp_name}: numberOfRegisters is {self._size}, '
-                f'but Modbus type {get_type_name(self._data_type)} needs 1, 2 or 4 registers; '
-                f'reading and writing will fail'
-            )
+            self._warn_register_count('1, 2 or 4 registers', 'reading and writing will fail')
+
+    def _warn_register_count(self, needed: str, consequence: str):
+        logger.warning(
+            f'data point {self._fp_name}/{self._dp_name}: numberOfRegisters is {self._size}, '
+            f'but Modbus type {get_type_name(self._data_type)} needs {needed}; {consequence}'
+        )
 
     def _dp_data_type(self) -> Optional[DataTypeProduct]:
         return self._dp_spec.data_point.data_type if self._dp_spec.data_point is not None else None
 
-    def _is_boolean(self) -> bool:
+    def _type_spec(self, name: str) -> Any:
+        """
+        Gets a type definition (e.g. 'enum') of the Modbus data type, otherwise of the data point data type.
+        """
+        modbus_spec = getattr(self._data_type, name)
+        if modbus_spec is not None:
+            return modbus_spec
         dp_type = self._dp_data_type()
-        return self._data_type.boolean is not None or (dp_type is not None and dp_type.boolean is not None)
+        return getattr(dp_type, name) if dp_type is not None else None
+
+    def _is_boolean(self) -> bool:
+        return self._type_spec('boolean') is not None
 
     def _is_enum(self) -> bool:
-        dp_type = self._dp_data_type()
-        return self._data_type.enum is not None or (dp_type is not None and dp_type.enum is not None)
+        return self._type_spec('enum') is not None
 
     def _is_bitmap(self) -> bool:
-        dp_type = self._dp_data_type()
-        return self._data_type.bitmap is not None or (dp_type is not None and dp_type.bitmap is not None)
+        return self._type_spec('bitmap') is not None
 
     def _is_date_time(self) -> bool:
-        dp_type = self._dp_data_type()
-        return self._data_type.date_time is not None or (dp_type is not None and dp_type.date_time is not None)
+        return self._type_spec('date_time') is not None
+
+    def _scaling_factor(self) -> Optional[float]:
+        """
+        Gets the scaling factor of the data point (multiplicator x 10^powerof10), or None if it has none.
+        """
+        if self._dp_spec.modbus_attributes is None or self._dp_spec.modbus_attributes.scaling_factor is None:
+            return None
+        scaling_factor = self._dp_spec.modbus_attributes.scaling_factor
+        multiplicator = scaling_factor.multiplicator if scaling_factor.multiplicator is not None else 1
+        power = pow(10, scaling_factor.powerof10) if scaling_factor.powerof10 is not None else 1
+        return multiplicator * power
 
     def _enum_mapping(self) -> tuple[list[tuple[str, int]], Optional[int]]:
         """
         Gets the (literal, ordinal) pairs and the hex mask of the enum.
         A Modbus enum defines the device ordinals, otherwise the enum of the data point.
         """
-        dp_type = self._dp_data_type()
-        enum_spec = self._data_type.enum if self._data_type.enum is not None else (
-            dp_type.enum if dp_type is not None else None
-        )
+        enum_spec = self._type_spec('enum')
         if enum_spec is None:
             return [], None
         entries = [
@@ -348,10 +356,7 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
         Gets the (literal, mask) pairs of the bitmap.
         A Modbus bitmap defines the device masks, otherwise the bitmap of the data point.
         """
-        dp_type = self._dp_data_type()
-        bitmap_spec = self._data_type.bitmap if self._data_type.bitmap is not None else (
-            dp_type.bitmap if dp_type is not None else None
-        )
+        bitmap_spec = self._type_spec('bitmap')
         if bitmap_spec is None:
             return []
         return [
@@ -462,13 +467,9 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
         value = value_util.convert_to_device_units(value, self._unit_conversion_factor())
 
         # scaling
-        scaling_factor = self._dp_spec.modbus_attributes.scaling_factor if (
-            self._dp_spec.modbus_attributes is not None
-            and self._dp_spec.modbus_attributes.scaling_factor is not None
-        ) else None
+        scaling_factor = self._scaling_factor()
         if scaling_factor is not None:
-            sf = (scaling_factor.multiplicator if scaling_factor.multiplicator is not None else 1) * (pow(10, scaling_factor.powerof10) if scaling_factor.powerof10 is not None else 1)
-            value = float(value) / sf
+            value = float(value) / scaling_factor
 
         # round to the nearest int if the modbus type is int, e.g. after scaling or unit conversion
         if is_integer_type(self._data_type) and not isinstance(value, int):
@@ -491,13 +492,9 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
             return self._decode_date_time(ret_value)
 
         # scaling
-        scaling_factor = self._dp_spec.modbus_attributes.scaling_factor if (
-            self._dp_spec.modbus_attributes is not None
-            and self._dp_spec.modbus_attributes.scaling_factor is not None
-        ) else None
+        scaling_factor = self._scaling_factor()
         if scaling_factor is not None:
-            sf = (scaling_factor.multiplicator if scaling_factor.multiplicator is not None else 1) * (pow(10, scaling_factor.powerof10) if scaling_factor.powerof10 is not None else 1)
-            ret_value = float(ret_value) * sf
+            ret_value = float(ret_value) * scaling_factor
 
         # convert to DP units
         unit_conv_factor = self._unit_conversion_factor()
@@ -505,10 +502,7 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
             ret_value = float(ret_value) * unit_conv_factor
 
         # round to the nearest int if DP type is int, e.g. after scaling or unit conversion
-        if is_integer_type(
-            self._dp_spec.data_point.data_type
-            if self._dp_spec.data_point is not None else None
-        ) and isinstance(ret_value, float):
+        if is_integer_type(self._dp_data_type()) and isinstance(ret_value, float):
             ret_value = value_util.round_to_int(ret_value, RoundingScheme.near)
 
         return ret_value
