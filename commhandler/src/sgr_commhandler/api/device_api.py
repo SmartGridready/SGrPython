@@ -3,6 +3,7 @@ Provides the device-level API.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -98,6 +99,24 @@ class SGrBaseInterface(ABC):
             and frame.device_information.is_local_control is not None
             else False,
         )
+
+    def _build_functional_profiles(
+        self, raw_interface: Any, build_functional_profile: Callable[[Any], FunctionalProfile]
+    ):
+        """
+        Builds the functional profiles from the functional profile list of the interface specification.
+
+        Parameters
+        ----------
+        raw_interface : Any
+            the interface specification, e.g. the REST API interface of the device frame
+        build_functional_profile : Callable[[Any], FunctionalProfile]
+            builds a functional profile from its interface-specific specification
+        """
+        fp_list = raw_interface.functional_profile_list
+        raw_fps = (fp_list.functional_profile_list_element if fp_list is not None else None) or []
+        fps = [build_functional_profile(fp) for fp in raw_fps]
+        self.functional_profiles = {fp.name(): fp for fp in fps}
 
     @abstractmethod
     async def connect_async(self):

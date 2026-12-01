@@ -14,8 +14,6 @@ from cachetools import TTLCache
 from multidict import CIMultiDict
 from sgr_specification.v0.product import (
     DeviceFrame,
-    HeaderList,
-    HttpMethod,
 )
 from sgr_specification.v0.product import (
     RestApiDataPoint as RestApiDataPointSpec,
@@ -24,7 +22,6 @@ from sgr_specification.v0.product import (
     RestApiFunctionalProfile as RestApiFunctionalProfileSpec,
 )
 from sgr_specification.v0.product.rest_api_types import (
-    ParameterList,
     RestApiServiceCall,
 )
 from sgr_commhandler.api.data_point_api import (
@@ -46,7 +43,7 @@ from sgr_commhandler.driver.rest.request import (
     build_rest_request
 )
 from sgr_commhandler.driver.rest.authentication import setup_authentication
-from sgr_commhandler.validators import build_validator
+from sgr_commhandler.driver.common import build_data_point
 from sgr_commhandler.utils import response_query, value_util
 
 logger = logging.getLogger(__name__)
@@ -57,12 +54,10 @@ def build_rest_data_point(
     functional_profile: RestApiFunctionalProfileSpec,
     interface: 'SGrRestInterface',
 ) -> DataPoint:
-    protocol = RestDataPoint(data_point, functional_profile, interface)
-    data_type = None
-    if data_point.data_point is not None and data_point.data_point.data_type is not None:
-        data_type = data_point.data_point.data_type
-    validator = build_validator(data_type)
-    return DataPoint(protocol, validator)
+    """
+    Builds a data point of a REST API interface.
+    """
+    return build_data_point(RestDataPoint(data_point, functional_profile, interface))
 
 
 class RestDataPoint(DataPointProtocol[RestApiFunctionalProfileSpec, RestApiDataPointSpec]):
@@ -82,115 +77,17 @@ class RestDataPoint(DataPointProtocol[RestApiFunctionalProfileSpec, RestApiDataP
         if dp_config is None:
             raise Exception('REST service call configuration missing')
 
-        self._read_call: RestApiServiceCall = RestApiServiceCall(request_method=None)
-        self._write_call: RestApiServiceCall = RestApiServiceCall(request_method=None)
-
-        if len(dp_config.rest_api_read_service_call) > 0:
-            service_call = dp_config.rest_api_read_service_call[0]
-            self._read_call = RestApiServiceCall(
-                request_method=(
-                    service_call.request_method
-                    if service_call.request_method is not None
-                    else HttpMethod.GET
-                ),
-                request_path=(
-                    service_call.request_path
-                    if service_call.request_path is not None
-                    else ''
-                ),
-                request_header=(
-                    service_call.request_header
-                    if service_call.request_header is not None
-                    else HeaderList()
-                ),
-                request_query=(
-                    service_call.request_query
-                    if service_call.request_query is not None
-                    else ParameterList()
-                ),
-                request_form=(
-                    service_call.request_form
-                    if service_call.request_form is not None
-                    else ParameterList()
-                ),
-                response_query=(
-                    service_call.response_query
-                    if service_call.response_query is not None
-                    else None
-                ),
-            )
-        elif dp_config.rest_api_service_call:
+        # build_rest_request applies the defaults of missing request properties
+        self._read_call: Optional[RestApiServiceCall] = (
+            dp_config.rest_api_read_service_call[0] if dp_config.rest_api_read_service_call
             # old spec, for compatibility reasons
-            self._read_call = RestApiServiceCall(
-                request_method=(
-                    dp_config.rest_api_service_call.request_method
-                    if dp_config.rest_api_service_call.request_method is not None
-                    else HttpMethod.GET
-                ),
-                request_path=(
-                    dp_config.rest_api_service_call.request_path
-                    if dp_config.rest_api_service_call.request_path is not None
-                    else ''
-                ),
-                request_header=(
-                    dp_config.rest_api_service_call.request_header
-                    if dp_config.rest_api_service_call.request_header is not None
-                    else HeaderList()
-                ),
-                request_query=(
-                    dp_config.rest_api_service_call.request_query
-                    if dp_config.rest_api_service_call.request_query is not None
-                    else ParameterList()
-                ),
-                request_form=(
-                    dp_config.rest_api_service_call.request_form
-                    if dp_config.rest_api_service_call.request_form is not None
-                    else ParameterList()
-                ),
-                response_query=(
-                    dp_config.rest_api_service_call.response_query
-                    if dp_config.rest_api_service_call.response_query is not None
-                    else None
-                ),
-            )
-
-        if len(dp_config.rest_api_write_service_call) > 0:
-            service_call = dp_config.rest_api_write_service_call[0]
-            self._write_call = RestApiServiceCall(
-                request_method=(
-                    service_call.request_method
-                    if service_call.request_method is not None
-                    else HttpMethod.GET
-                ),
-                request_path=(
-                    service_call.request_path
-                    if service_call.request_path is not None
-                    else ''
-                ),
-                request_header=(
-                    service_call.request_header
-                    if service_call.request_header is not None
-                    else HeaderList()
-                ),
-                request_query=(
-                    service_call.request_query
-                    if service_call.request_query is not None
-                    else ParameterList()
-                ),
-                request_form=(
-                    service_call.request_form
-                    if service_call.request_form is not None
-                    else ParameterList()
-                ),
-                response_query=(
-                    service_call.response_query
-                    if service_call.response_query is not None
-                    else None
-                ),
-            )
-
+            else dp_config.rest_api_service_call
+        )
+        self._write_call: Optional[RestApiServiceCall] = (
+            dp_config.rest_api_write_service_call[0] if dp_config.rest_api_write_service_call else None
+        )
         if self._read_call is None and self._write_call is None:
-            raise Exception('No REST service call configured')
+            logger.warning(f'data point {self._fp_name}/{self._dp_name}: no REST service call configured')
 
         self._interface = interface
 
@@ -222,7 +119,7 @@ class RestDataPoint(DataPointProtocol[RestApiFunctionalProfileSpec, RestApiDataP
             raise Exception('No write call')
 
         value = value_util.convert_to_device_units(value, self._unit_conversion_factor())
-        value = value_util.map_to_device(str(value), self._read_call.value_mapping)
+        value = value_util.map_to_device(value_util.to_device_string(value), self._write_call.value_mapping)
         # add value to substitutions
         substitutions = {
             'value': value
@@ -244,23 +141,7 @@ class RestFunctionalProfile(FunctionalProfile[RestApiFunctionalProfileSpec]):
     ):
         super(RestFunctionalProfile, self).__init__(fp_spec)
         self._interface = interface
-
-        raw_dps = []
-        if (
-            self._fp_spec.data_point_list is not None
-            and self._fp_spec.data_point_list.data_point_list_element is not None
-        ):
-            raw_dps = self._fp_spec.data_point_list.data_point_list_element
-
-        dps = [
-            build_rest_data_point(dp, self._fp_spec, self._interface)
-            for dp in raw_dps
-        ]
-
-        self._data_points = {dp.name(): dp for dp in dps}
-
-    def get_data_points(self) -> dict[tuple[str, str], DataPoint]:
-        return self._data_points
+        self._build_data_points(lambda dp: build_rest_data_point(dp, fp_spec, interface))
 
 
 class SGrRestInterface(SGrBaseInterface):
@@ -277,7 +158,6 @@ class SGrRestInterface(SGrBaseInterface):
 
         if (
             self.device_frame.interface_list is not None
-            and self.device_frame.interface_list is not None
             and self.device_frame.interface_list.rest_api_interface is not None
         ):
             self._raw_interface = self.device_frame.interface_list.rest_api_interface
@@ -296,14 +176,7 @@ class SGrRestInterface(SGrBaseInterface):
         else:
             self._connector = aiohttp.TCPConnector(verify_ssl=False)
 
-        raw_fps = []
-        if (
-            self._raw_interface.functional_profile_list is not None
-            and self._raw_interface.functional_profile_list.functional_profile_list_element is not None
-        ):
-            raw_fps = self._raw_interface.functional_profile_list.functional_profile_list_element
-        fps = [RestFunctionalProfile(profile, self) for profile in raw_fps]
-        self.functional_profiles = {fp.name(): fp for fp in fps}
+        self._build_functional_profiles(self._raw_interface, lambda fp: RestFunctionalProfile(fp, self))
 
     def is_connected(self):
         return self._session is not None and not self._session.closed

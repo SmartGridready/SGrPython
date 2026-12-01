@@ -90,6 +90,26 @@ def convert_to_device_units(value: Any, unit_conv_factor: Optional[float]) -> An
     return float(value) / unit_conv_factor
 
 
+def to_device_string(value: Any) -> str:
+    """
+    Converts a data point value to the text sent to a device.
+    Booleans are written as 'true' and 'false', like in the EID (e.g. generic values of value mappings).
+
+    Parameters
+    ----------
+    value : Any
+        the data point value
+
+    Returns
+    -------
+    str
+        the value as text
+    """
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    return str(value)
+
+
 def map_to_generic(value: Any, value_mapping: Optional[Any]) -> Any:
     """
     Maps a device value to the generic value, using the value mapping of a data point.

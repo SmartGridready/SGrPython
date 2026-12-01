@@ -81,3 +81,11 @@ def test_map_to_device():
     assert value_util.map_to_device('OFF', _VALUE_MAPPING) == '0'
     assert value_util.map_to_device('UNKNOWN', _VALUE_MAPPING) == 'UNKNOWN'
     assert value_util.map_to_device('ON', None) == 'ON'
+
+
+@pytest.mark.parametrize(
+    'value, expected',
+    [(True, 'true'), (False, 'false'), (3000.0, '3000.0'), (5, '5'), ('on', 'on')],
+)
+def test_to_device_string(value, expected):
+    assert value_util.to_device_string(value) == expected

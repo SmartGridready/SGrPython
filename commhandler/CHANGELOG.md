@@ -62,6 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - device builder raises a `ValueError` naming the EID and the missing parameters,
   instead of a `KeyError`, when a configuration parameter without default value is not given in the properties
 - REST data points apply the unit conversion multiplicator also to values read with a response query
+- REST service calls apply their value mapping (`valueMapping`), which was ignored before
+- REST write calls use the value mapping of the write call instead of the one of the read call
+- REST service calls send the request body (`requestBody`), which was ignored before
+- REST and messaging write boolean values as `true` and `false` (instead of `True` and `False`),
+  so they match the generic values of value mappings, e.g. the Shelly relay is switched with `turn=on`
+- REST data points without a read call (or write call) raise an error when reading (or writing),
+  instead of sending a request without path; a data point with neither logs a warning
   (JMESPath expression, JSONata, regular expression, XPath), as they already do for plain responses
 
 

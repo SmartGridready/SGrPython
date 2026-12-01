@@ -57,7 +57,7 @@ from sgr_commhandler.driver.modbus.modbus_helper import (
 )
 from sgr_commhandler.utils import value_util
 from sgr_commhandler.utils.value_util import RoundingScheme
-from sgr_commhandler.validators import build_validator
+from sgr_commhandler.driver.common import build_data_point
 
 logger = logging.getLogger(__name__)
 
@@ -173,12 +173,7 @@ def build_modbus_data_point(
     """
     Builds a data point of a Modbus interface.
     """
-
-    protocol = ModbusDataPoint(data_point, functional_profile, interface)
-    validator = build_validator(
-        data_point.data_point.data_type if data_point.data_point is not None else None
-    )
-    return DataPoint(protocol, validator)
+    return build_data_point(ModbusDataPoint(data_point, functional_profile, interface))
 
 
 def is_integer_type(data_type: Union[DataTypeProduct, ModbusDataType, None]) -> bool:
@@ -520,17 +515,7 @@ class ModbusFunctionalProfile(FunctionalProfile[ModbusFunctionalProfileSpec]):
     ):
         super(ModbusFunctionalProfile, self).__init__(fp_spec)
         self._interface = interface
-        dps = [
-            build_modbus_data_point(dp, self._fp_spec, self._interface)
-            for dp in (
-                self._fp_spec.data_point_list.data_point_list_element
-                if self._fp_spec.data_point_list is not None else []
-            )
-        ]
-        self._data_points = {dp.name(): dp for dp in dps}
-
-    def get_data_points(self) -> dict[tuple[str, str], DataPoint]:
-        return self._data_points
+        self._build_data_points(lambda dp: build_modbus_data_point(dp, fp_spec, interface))
 
 
 class SGrModbusInterface(SGrBaseInterface):
@@ -553,56 +538,29 @@ class SGrModbusInterface(SGrBaseInterface):
         ):
             raise Exception('Modbus interface is undefined')
 
-        if self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_rtu is not None:
-            self.slave_id = get_rtu_slave_id(
-                self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_rtu
-            )
-            self.serial_port = get_rtu_serial_port(
-                self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_rtu
-            )
-            self.baudrate = get_rtu_baudrate(
-                self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_rtu
-            )
-            self.parity = get_rtu_parity(
-                self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_rtu
-            )
-        elif self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_tcp is not None:
-            self.slave_id = get_tcp_slave_id(
-                self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_tcp
-            )
-            self.ip_address = get_tcp_address(
-                self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_tcp
-            )
-            self.ip_port = get_tcp_port(
-                self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_tcp
-            )
+        raw_interface = self.device_frame.interface_list.modbus_interface
+        desc = raw_interface.modbus_interface_description
+
+        if desc.modbus_rtu is not None:
+            self.slave_id = get_rtu_slave_id(desc.modbus_rtu)
+            self.serial_port = get_rtu_serial_port(desc.modbus_rtu)
+            self.baudrate = get_rtu_baudrate(desc.modbus_rtu)
+            self.parity = get_rtu_parity(desc.modbus_rtu)
+        elif desc.modbus_tcp is not None:
+            self.slave_id = get_tcp_slave_id(desc.modbus_tcp)
+            self.ip_address = get_tcp_address(desc.modbus_tcp)
+            self.ip_port = get_tcp_port(desc.modbus_tcp)
         else:
             raise Exception('not Modbus RTU or TCP!')
 
-        self.bit_order = get_endian(
-            self.device_frame.interface_list.modbus_interface.modbus_interface_description
-        )
+        self.bit_order = get_endian(desc)
+        self.address_offset = get_address_offset(desc)
 
-        self.address_offset = get_address_offset(
-            self.device_frame.interface_list.modbus_interface.modbus_interface_description
-        )
-
-        # build functional profiles
-        fps = [
-            ModbusFunctionalProfile(fp, self)
-            for fp in (
-                self.device_frame.interface_list.modbus_interface.functional_profile_list.functional_profile_list_element
-                if self.device_frame.interface_list.modbus_interface.functional_profile_list is not None else []
-            )
-        ]
-        self.functional_profiles = {fp.name(): fp for fp in fps}
+        self._build_functional_profiles(raw_interface, lambda fp: ModbusFunctionalProfile(fp, self))
 
         # unique string used in combination with shared Modbus client
         self._device_id = ''.join(random.choices(string.ascii_letters, k=8))
-        if (
-            self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_interface_selection
-            == ModbusInterfaceSelection.TCPIP
-        ):
+        if desc.modbus_interface_selection == ModbusInterfaceSelection.TCPIP:
             self._client_wrapper = ModbusClientWrapper(
                 '',
                 SGrModbusTCPClient(
@@ -610,10 +568,7 @@ class SGrModbusInterface(SGrBaseInterface):
                 ),
                 shared=False,
             )
-        elif (
-            self.device_frame.interface_list.modbus_interface.modbus_interface_description.modbus_interface_selection
-            == ModbusInterfaceSelection.RTU
-        ):
+        elif desc.modbus_interface_selection == ModbusInterfaceSelection.RTU:
             if sharedRTU:
                 logger.debug('using shared RTU client')
                 self._client_wrapper = register_shared_client(

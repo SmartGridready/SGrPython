@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any, Generic, Optional, TypeVar
 
 from sgr_specification.v0.generic import DataDirectionProduct
@@ -17,9 +18,25 @@ class FunctionalProfile(Generic[TFpSpec]):
     """
 
     _fp_spec: TFpSpec
+    _data_points: dict[tuple[str, str], DataPoint]
 
     def __init__(self, fp_spec: TFpSpec):
         self._fp_spec = fp_spec
+        self._data_points = {}
+
+    def _build_data_points(self, build_data_point: Callable[[Any], DataPoint]):
+        """
+        Builds the data points from the data point list of the functional profile specification.
+
+        Parameters
+        ----------
+        build_data_point : Callable[[Any], DataPoint]
+            builds a data point from its interface-specific specification
+        """
+        dp_list = getattr(self._fp_spec, 'data_point_list', None)
+        raw_dps = (dp_list.data_point_list_element if dp_list is not None else None) or []
+        dps = [build_data_point(dp) for dp in raw_dps]
+        self._data_points = {dp.name(): dp for dp in dps}
 
     def name(self) -> str:
         """
@@ -46,7 +63,7 @@ class FunctionalProfile(Generic[TFpSpec]):
         dict[tuple[str, str], DataPoint]
             all data points
         """
-        ...
+        return self._data_points
 
     def get_data_point(self, dp_name: str) -> DataPoint:
         """

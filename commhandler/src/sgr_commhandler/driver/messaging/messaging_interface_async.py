@@ -30,7 +30,7 @@ from sgr_commhandler.api.functional_profile_api import (
 from sgr_commhandler.api.device_api import (
     SGrBaseInterface
 )
-from sgr_commhandler.validators import build_validator
+from sgr_commhandler.driver.common import build_data_point
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +43,7 @@ def build_messaging_data_point(
     """
     Builds a data point of a messaging interface.
     """
-    protocol = MessagingDataPoint(data_point, functional_profile, interface)
-    data_type = None
-    if data_point.data_point is not None and data_point.data_point.data_type is not None:
-        data_type = data_point.data_point.data_type
-    validator = build_validator(data_type)
-    return DataPoint(protocol, validator)
+    return build_data_point(MessagingDataPoint(data_point, functional_profile, interface))
 
 
 def get_messaging_client(name: str, desc: MessagingInterfaceDescription) -> SGrMessagingClient:
@@ -149,7 +144,7 @@ class MessagingDataPoint(DataPointProtocol[MessagingFunctionalProfileSpec, Messa
             raise Exception('No write topic')
 
         value = value_util.convert_to_device_units(value, self._unit_conversion_factor())
-        value = value_util.map_to_device(str(value), self._write_cmd.value_mapping)
+        value = value_util.map_to_device(value_util.to_device_string(value), self._write_cmd.value_mapping)
         # add value to substitutions
         substitutions = {
             'value': value
@@ -198,23 +193,7 @@ class MessagingFunctionalProfile(FunctionalProfile[MessagingFunctionalProfileSpe
     ):
         super(MessagingFunctionalProfile, self).__init__(fp_spec)
         self._interface = interface
-
-        raw_dps = []
-        if (
-            self._fp_spec.data_point_list is not None
-            and self._fp_spec.data_point_list.data_point_list_element is not None
-        ):
-            raw_dps = self._fp_spec.data_point_list.data_point_list_element
-
-        dps = [
-            build_messaging_data_point(dp, self._fp_spec, self._interface)
-            for dp in raw_dps
-        ]
-
-        self._data_points = {dp.name(): dp for dp in dps}
-
-    def get_data_points(self) -> dict[tuple[str, str], DataPoint]:
-        return self._data_points
+        self._build_data_points(lambda dp: build_messaging_data_point(dp, fp_spec, interface))
 
 
 class SGrMessagingInterface(SGrBaseInterface):
@@ -229,7 +208,6 @@ class SGrMessagingInterface(SGrBaseInterface):
 
         if (
             self.device_frame.interface_list is not None
-            and self.device_frame.interface_list is not None
             and self.device_frame.interface_list.messaging_interface is not None
         ):
             self._raw_interface = (
@@ -249,14 +227,7 @@ class SGrMessagingInterface(SGrBaseInterface):
         self._subscribed_topics: set[str] = set()
         self._data_point_handlers: list[tuple[str, str, str, Callable[[Any], NoReturn], Optional[MessagingFilter]]] = list()
 
-        raw_fps = []
-        if (
-            self._raw_interface.functional_profile_list is not None
-            and self._raw_interface.functional_profile_list.functional_profile_list_element is not None
-        ):
-            raw_fps = self._raw_interface.functional_profile_list.functional_profile_list_element
-        fps = [MessagingFunctionalProfile(profile, self) for profile in raw_fps]
-        self.functional_profiles = {fp.name(): fp for fp in fps}
+        self._build_functional_profiles(self._raw_interface, lambda fp: MessagingFunctionalProfile(fp, self))
 
     def is_connected(self):
         return self._client.is_connected()
