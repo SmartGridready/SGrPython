@@ -21,6 +21,13 @@ _VALUE_RANGES: dict[str, tuple[float, float]] = {
     'int64': (-2**63, 2**63 - 1),
     'int64_u': (0, 2**64 - 1),
     'float32': (-FLOAT32_MAX, FLOAT32_MAX),
+    'date_time': (-2**63, 2**63 - 1),
+}
+
+_UNSIGNED_BY_REGISTER_COUNT: dict[int, ModbusClientMixin.DATATYPE] = {
+    1: ModbusClientMixin.DATATYPE.UINT16,
+    2: ModbusClientMixin.DATATYPE.UINT32,
+    4: ModbusClientMixin.DATATYPE.UINT64,
 }
 
 
@@ -34,15 +41,33 @@ def get_type_name(modbus_type: ModbusDataType) -> str:
     return 'undefined'
 
 
-def get_value_range(modbus_type: ModbusDataType) -> Optional[tuple[float, float]]:
+def is_sized_by_registers(modbus_type: ModbusDataType) -> bool:
+    """
+    Checks if the size of a Modbus data type is given by the number of registers (enum and bitmap).
+    """
+    return modbus_type.enum is not None or modbus_type.bitmap is not None
+
+
+def get_value_range(modbus_type: ModbusDataType, register_count: Optional[int] = None) -> Optional[tuple[float, float]]:
     """
     Gets the range of values a Modbus data type can hold.
+
+    Parameters
+    ----------
+    modbus_type : ModbusDataType
+        the Modbus data type
+    register_count : Optional[int]
+        the number of registers, which defines the size of enum and bitmap types
 
     Returns
     -------
     Optional[tuple[float, float]]
         the lowest and highest value, None if the type has no numeric range
     """
+    if is_sized_by_registers(modbus_type):
+        if register_count not in _UNSIGNED_BY_REGISTER_COUNT:
+            return None
+        return (0, 2**(16 * register_count) - 1)
     return _VALUE_RANGES.get(get_type_name(modbus_type))
 
 
@@ -53,9 +78,9 @@ def get_register_count(modbus_type: ModbusDataType) -> Optional[int]:
     Returns
     -------
     Optional[int]
-        the number of registers, None for strings (variable length) and unsupported types
+        the number of registers, None for strings and enum/bitmap types (variable length), and unsupported types
     """
-    if modbus_type.string is not None:
+    if modbus_type.string is not None or is_sized_by_registers(modbus_type):
         return None
     try:
         return get_data_type(modbus_type).value[1]
@@ -73,7 +98,9 @@ def decode_registers(client: AnyModbusClient,
     if byte_order == 'little':
         for i in range(0, len(registers)):
             registers[i] = change_byte_order(registers[i])
-    value = client.convert_from_registers(registers, data_type=get_data_type(data_type), word_order=word_order)
+    value = client.convert_from_registers(
+        registers, data_type=get_data_type(data_type, len(registers)), word_order=word_order
+    )
     if data_type.int8 is not None or data_type.int8_u is not None:
         # the value is in the low byte, the high byte is ignored
         low_byte = int(value) & 0xFF
@@ -85,11 +112,14 @@ def decode_registers(client: AnyModbusClient,
 
 def encode_registers(client: AnyModbusClient,
                      value: Any, data_type: ModbusDataType,
-                     word_order: Literal['big', 'little'] = 'big', byte_order: Literal['big', 'little'] = 'big') -> list[int]:
+                     word_order: Literal['big', 'little'] = 'big', byte_order: Literal['big', 'little'] = 'big',
+                     register_count: Optional[int] = None) -> list[int]:
     if data_type.boolean is not None:
         value = encode_boolean(value_util.to_bool(value), data_type.boolean)
     # int8 is written as int16 (sign-extended), int8U as uint16
-    registers = client.convert_to_registers(value, data_type=get_data_type(data_type), word_order=word_order)
+    registers = client.convert_to_registers(
+        value, data_type=get_data_type(data_type, register_count), word_order=word_order
+    )
     if byte_order == 'little':
         for i in range(0, len(registers)):
             registers[i] = change_byte_order(registers[i])
@@ -141,7 +171,28 @@ def registers_as_hex(registers: list[int]) -> str:
     return str.join(' ', registers_str)
 
 
-def get_data_type(modbus_type: ModbusDataType) -> ModbusClientMixin.DATATYPE:
+def get_data_type(modbus_type: ModbusDataType, register_count: Optional[int] = None) -> ModbusClientMixin.DATATYPE:
+    """
+    Gets the pymodbus data type of a Modbus data type.
+
+    Parameters
+    ----------
+    modbus_type : ModbusDataType
+        the Modbus data type
+    register_count : Optional[int]
+        the number of registers, which defines the size of enum and bitmap types (1, 2 or 4)
+
+    Raises
+    ------
+    ValueError
+        if the data type is not supported, or the number of registers does not fit an enum or bitmap type
+    """
+    if is_sized_by_registers(modbus_type):
+        if register_count not in _UNSIGNED_BY_REGISTER_COUNT:
+            raise ValueError(
+                f'Modbus type {get_type_name(modbus_type)} needs 1, 2 or 4 registers, got {register_count} registers'
+            )
+        return _UNSIGNED_BY_REGISTER_COUNT[register_count]
     if modbus_type.int8 is not None:
         return ModbusClientMixin.DATATYPE.INT16
     elif modbus_type.int8_u is not None:
@@ -166,5 +217,8 @@ def get_data_type(modbus_type: ModbusDataType) -> ModbusClientMixin.DATATYPE:
         return ModbusClientMixin.DATATYPE.UINT16
     elif modbus_type.string is not None:
         return ModbusClientMixin.DATATYPE.STRING
+    elif modbus_type.date_time is not None:
+        # epoch milliseconds, as in SGrJava
+        return ModbusClientMixin.DATATYPE.INT64
     else:
         raise ValueError("No supported modbus data type")

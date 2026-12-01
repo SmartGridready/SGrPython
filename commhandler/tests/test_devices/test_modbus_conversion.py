@@ -38,7 +38,7 @@ class FakeRegisters:
         self.read_sizes.append(size)
         return self.read_value
 
-    async def write_data(self, reg_type, address, data_type, value):
+    async def write_data(self, reg_type, address, data_type, value, size=None):
         self.written.append(value)
 
 

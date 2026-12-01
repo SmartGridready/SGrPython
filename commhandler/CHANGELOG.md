@@ -7,11 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [unreleased]
 
+### Added
+
+- Modbus data types `enum` and `bitmap`, as unsigned integers with the size given by `numberOfRegisters`
+  (1, 2 or 4 registers for 16, 32 or 64 bits); their entries define the device ordinals and masks
+- Modbus data type `dateTime`, as epoch milliseconds in an `int64` (4 registers), as in SGrJava
+- Modbus bitmap data points, as a `dict` of literal to `bool`: a literal is true if any bit of its mask is set;
+  writing sets the bits of the true literals, unknown literals raise a `ValueError`
+- Modbus dateTime data points, as `datetime` in UTC (naive values are taken as UTC);
+  64-bit registers hold epoch milliseconds, smaller registers epoch seconds
+
 ### Changed
 
 - updated `pymodbus` to 3.16
 - write-only data points (data direction `W`) are not read: `get_value_async()` returns `None`,
   and `get_values_async()` of functional profiles and devices skips them
+- Modbus enum data points accept only literals (strings) when writing; ordinals raise a `ValueError`
+- Modbus enum, bitmap and dateTime data points ignore scaling factors and unit conversion
 
 ### Removed
 
@@ -19,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Modbus enum data points apply the `hexMask` of the enum before looking up the literal
 - Modbus data points round values to the nearest integer (instead of rounding down) when writing to integer registers,
   also when the value becomes fractional through scaling or unit conversion, which previously failed in `pymodbus`
 - Modbus data points of integer type return integers when reading, also when scaling or unit conversion

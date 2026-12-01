@@ -5,7 +5,7 @@ Provides the Modbus client implementation.
 import logging
 import threading
 from abc import ABC
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 from pymodbus import FramerType
 from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
@@ -50,7 +50,7 @@ class SGrModbusClient(ABC):
     def is_connected(self) -> bool: ...
 
     async def write_holding_registers(
-        self, slave_id: int, address: int, data_type: ModbusDataType, value: Any
+        self, slave_id: int, address: int, data_type: ModbusDataType, value: Any, size: Optional[int] = None
     ):
         """
         Encodes value to be written to holding register address.
@@ -65,8 +65,13 @@ class SGrModbusClient(ABC):
             The modbus type to encode
         value : Any
             The value to be written
+        size : Optional[int]
+            The number of registers, which defines the size of enum and bitmap types
         """
-        registers = encode_registers(self._client, value, data_type, word_order=self._word_order, byte_order=self._byte_order)
+        registers = encode_registers(
+            self._client, value, data_type, word_order=self._word_order, byte_order=self._byte_order,
+            register_count=size
+        )
         with self._lock:
             response = await self._client.write_registers(
                 address+self._addr_offset, registers, device_id=slave_id, no_response_expected=False

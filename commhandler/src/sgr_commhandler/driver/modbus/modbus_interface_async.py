@@ -5,6 +5,7 @@ Provides the Modbus interface implementation.
 import logging
 import random
 import string
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from math import pow
 
@@ -51,12 +52,15 @@ from sgr_commhandler.driver.modbus.modbus_helper import (
     get_register_count,
     get_type_name,
     get_value_range,
+    is_sized_by_registers,
 )
 from sgr_commhandler.utils import value_util
 from sgr_commhandler.utils.value_util import RoundingScheme
 from sgr_commhandler.validators import build_validator
 
 logger = logging.getLogger(__name__)
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def get_rtu_slave_id(modbus_rtu: ModbusRtu) -> int:
@@ -289,22 +293,161 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
                     f'but Modbus type {get_type_name(self._data_type)} needs {needed_registers}; '
                     f'using the first {needed_registers} registers'
                 )
+        if is_sized_by_registers(self._data_type) and self._size not in (1, 2, 4):
+            logger.warning(
+                f'data point {self._fp_name}/{self._dp_name}: numberOfRegisters is {self._size}, '
+                f'but Modbus type {get_type_name(self._data_type)} needs 1, 2 or 4 registers; '
+                f'reading and writing will fail'
+            )
+
+    def _dp_data_type(self) -> Optional[DataTypeProduct]:
+        return self._dp_spec.data_point.data_type if self._dp_spec.data_point is not None else None
+
+    def _is_enum(self) -> bool:
+        dp_type = self._dp_data_type()
+        return self._data_type.enum is not None or (dp_type is not None and dp_type.enum is not None)
+
+    def _is_bitmap(self) -> bool:
+        dp_type = self._dp_data_type()
+        return self._data_type.bitmap is not None or (dp_type is not None and dp_type.bitmap is not None)
+
+    def _is_date_time(self) -> bool:
+        dp_type = self._dp_data_type()
+        return self._data_type.date_time is not None or (dp_type is not None and dp_type.date_time is not None)
+
+    def _enum_mapping(self) -> tuple[list[tuple[str, int]], Optional[int]]:
+        """
+        Gets the (literal, ordinal) pairs and the hex mask of the enum.
+        A Modbus enum defines the device ordinals, otherwise the enum of the data point.
+        """
+        dp_type = self._dp_data_type()
+        enum_spec = self._data_type.enum if self._data_type.enum is not None else (
+            dp_type.enum if dp_type is not None else None
+        )
+        if enum_spec is None:
+            return [], None
+        entries = [
+            (e.literal, e.ordinal) for e in enum_spec.enum_entry if e.literal is not None and e.ordinal is not None
+        ]
+        mask = int.from_bytes(enum_spec.hex_mask, 'big') if enum_spec.hex_mask else None
+        return entries, mask
+
+    def _bitmap_mapping(self) -> list[tuple[str, int]]:
+        """
+        Gets the (literal, mask) pairs of the bitmap.
+        A Modbus bitmap defines the device masks, otherwise the bitmap of the data point.
+        """
+        dp_type = self._dp_data_type()
+        bitmap_spec = self._data_type.bitmap if self._data_type.bitmap is not None else (
+            dp_type.bitmap if dp_type is not None else None
+        )
+        if bitmap_spec is None:
+            return []
+        return [
+            (e.literal, int.from_bytes(e.hex_mask, 'big'))
+            for e in bitmap_spec.bitmap_entry if e.literal is not None and e.hex_mask is not None
+        ]
+
+    def _date_time_unit(self) -> timedelta:
+        """
+        Gets the epoch unit of date/time values: milliseconds for 64-bit types, seconds otherwise.
+        """
+        if any((
+            self._data_type.int64 is not None,
+            self._data_type.int64_u is not None,
+            self._data_type.date_time is not None,
+        )):
+            return timedelta(milliseconds=1)
+        return timedelta(seconds=1)
+
+    def _encode_enum(self, value: Any) -> int:
+        if not isinstance(value, str):
+            raise ValueError(
+                f'enum data point {self._fp_name}/{self._dp_name} needs a literal (string), got {value!r}'
+            )
+        entries, _ = self._enum_mapping()
+        ordinal = next((o for (lit, o) in entries if lit == value), None)
+        if ordinal is None:
+            raise ValueError(f'enum data point {self._fp_name}/{self._dp_name} has no literal {value!r}')
+        return ordinal
+
+    def _decode_enum(self, value: Any) -> str:
+        entries, mask = self._enum_mapping()
+        ordinal = int(value)
+        if mask is not None:
+            ordinal &= mask
+        literal = next((lit for (lit, o) in entries if o == ordinal), None)
+        if literal is None:
+            raise ValueError(
+                f'enum data point {self._fp_name}/{self._dp_name} has no literal for value {ordinal}'
+            )
+        return literal
+
+    def _encode_bitmap(self, value: Any) -> int:
+        if not isinstance(value, dict):
+            raise ValueError(
+                f'bitmap data point {self._fp_name}/{self._dp_name} needs a dict of literals, got {value!r}'
+            )
+        masks = dict(self._bitmap_mapping())
+        unknown = [str(literal) for literal in value if literal not in masks]
+        if unknown:
+            raise ValueError(
+                f'bitmap data point {self._fp_name}/{self._dp_name} has no literal(s) {", ".join(unknown)}'
+            )
+        result = 0
+        for (literal, bit_value) in value.items():
+            if value_util.to_bool(bit_value):
+                result |= masks[literal]
+        return result
+
+    def _decode_bitmap(self, value: Any) -> dict[str, bool]:
+        register_value = int(value)
+        return {literal: (register_value & mask) != 0 for (literal, mask) in self._bitmap_mapping()}
+
+    def _encode_date_time(self, value: Any) -> int:
+        if not isinstance(value, datetime):
+            raise ValueError(
+                f'dateTime data point {self._fp_name}/{self._dp_name} needs a datetime, got {value!r}'
+            )
+        if value.tzinfo is None:
+            # naive date/time values are taken as UTC
+            value = value.replace(tzinfo=timezone.utc)
+        return (value - _EPOCH) // self._date_time_unit()
+
+    def _decode_date_time(self, value: Any) -> datetime:
+        return _EPOCH + int(value) * self._date_time_unit()
 
     async def set_val(self, value: Any):
-        # special case enum - convert to ordinal
-        if self._dp_spec.data_point is not None and self._dp_spec.data_point.data_type is not None and self._dp_spec.data_point.data_type.enum is not None:
-            enum_spec = self._dp_spec.data_point.data_type.enum
-            if isinstance(value, str):
-                rec = next(filter(lambda e: e.literal is not None and e.ordinal is not None and e.literal == value, enum_spec.enum_entry), None)
-            elif isinstance(value, int):
-                rec = next(filter(lambda e: e.ordinal is not None and e.ordinal == value, enum_spec.enum_entry), None)
-            else:
-                raise ValueError(f'Type {type(value)} not supported as Enum')
-            if rec is not None:
-                value = rec.ordinal
-            else:
-                raise ValueError(f'Enum {value} has no ordinal value')
+        if self._is_enum():
+            value = self._encode_enum(value)
+        elif self._is_bitmap():
+            value = self._encode_bitmap(value)
+        elif self._is_date_time():
+            value = self._encode_date_time(value)
+        else:
+            value = self._to_device_number(value)
 
+        # check that the value fits into the modbus type
+        value_range = get_value_range(self._data_type, self._size)
+        if (
+            value_range is not None
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and not (value_range[0] <= value <= value_range[1])
+        ):
+            raise ValueError(
+                f'value {value} of data point {self._fp_name}/{self._dp_name} is out of range '
+                f'[{value_range[0]}, {value_range[1]}] of Modbus type {get_type_name(self._data_type)}'
+            )
+
+        return await self._interface.write_data(
+            self._register_type, self._address, self._data_type, value, size=self._size
+        )
+
+    def _to_device_number(self, value: Any) -> Any:
+        """
+        Converts a number to the device value: unit conversion, scaling, and rounding for integer registers.
+        """
         # convert to device units
         unit_conv_factor = self._dp_spec.data_point.unit_conversion_multiplicator if (
             self._dp_spec.data_point is not None
@@ -325,29 +468,20 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
         # round to the nearest int if the modbus type is int, e.g. after scaling or unit conversion
         if is_integer_type(self._data_type) and not isinstance(value, int):
             value = value_util.round_to_int(float(value), RoundingScheme.near)
-
-        # check that the value fits into the modbus type
-        value_range = get_value_range(self._data_type)
-        if (
-            value_range is not None
-            and isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and not (value_range[0] <= value <= value_range[1])
-        ):
-            raise ValueError(
-                f'value {value} of data point {self._fp_name}/{self._dp_name} is out of range '
-                f'[{value_range[0]}, {value_range[1]}] of Modbus type {get_type_name(self._data_type)}'
-            )
-
-        return await self._interface.write_data(
-            self._register_type, self._address, self._data_type, value
-        )
+        return value
 
     async def get_val(self, parameters: Optional[dict[str, str]] = None, skip_cache: bool = False) -> Any:
         # TODO implement skip_cache
         ret_value = await self._interface.read_data(
             self._register_type, self._address, self._size, self._data_type
         )
+
+        if self._is_enum():
+            return self._decode_enum(ret_value)
+        if self._is_bitmap():
+            return self._decode_bitmap(ret_value)
+        if self._is_date_time():
+            return self._decode_date_time(ret_value)
 
         # scaling
         scaling_factor = self._dp_spec.modbus_attributes.scaling_factor if (
@@ -372,16 +506,6 @@ class ModbusDataPoint(DataPointProtocol[ModbusFunctionalProfileSpec, ModbusDataP
             if self._dp_spec.data_point is not None else None
         ) and isinstance(ret_value, float):
             ret_value = value_util.round_to_int(ret_value, RoundingScheme.near)
-
-        # special case enum - convert to literal
-        if self._dp_spec.data_point is not None and self._dp_spec.data_point.data_type is not None and self._dp_spec.data_point.data_type.enum is not None:
-            enum_spec = self._dp_spec.data_point.data_type.enum
-            ret_value = int(ret_value)
-            rec = next(filter(lambda e: e.ordinal is not None and e.literal is not None and e.ordinal == ret_value, enum_spec.enum_entry), None)
-            if rec is not None:
-                ret_value = rec.literal
-            else:
-                raise ValueError(f'Enum {ret_value} has no literal value')
 
         return ret_value
 
@@ -566,14 +690,16 @@ class SGrModbusInterface(SGrBaseInterface):
         address: int,
         data_type: ModbusDataType,
         value: Any,
+        size: Optional[int] = None,
     ):
         """
         Writes data to the given Modbus address(es).
+        The number of registers (size) defines the size of enum and bitmap types.
         """
         slave_id = self.slave_id
         if reg_type == RegisterType.HOLD_REGISTER:
             await self._client_wrapper.client.write_holding_registers(
-                slave_id, address, data_type, value
+                slave_id, address, data_type, value, size
             )
         elif reg_type == RegisterType.COIL:
             await self._client_wrapper.client.write_coils(
