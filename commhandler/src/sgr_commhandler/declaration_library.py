@@ -2,12 +2,32 @@
 Provides a client for the declaration library's REST API.
 """
 
+import json
+import urllib.error
+import urllib.request
 from typing import Any
-import requests
 
 
 LIB_BASE_URL = 'https://library.smartgridready.ch'
 """The base URL of the library REST API."""
+
+REQUEST_TIMEOUT = 10
+"""The timeout of library requests, in seconds."""
+
+
+def _get_text(url: str, accept: str) -> str:
+    request = urllib.request.Request(url, headers={'Accept': accept})
+    try:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+            status = response.status
+            charset = response.headers.get_content_charset() or 'utf-8'
+            body = response.read().decode(charset)
+    except urllib.error.HTTPError as e:
+        status = e.code
+        body = ''
+    if status == 200:
+        return body
+    raise Exception(f'request failed with status={status}')
 
 
 def get_product_eid_xml(name: str) -> str:
@@ -24,11 +44,7 @@ def get_product_eid_xml(name: str) -> str:
     str
         an XML string
     """
-    headers = {'Accept': 'application/xml;charset=UTF-8'}
-    response = requests.get(f'{LIB_BASE_URL}/prodx/{name}', headers=headers)
-    if response.status_code == 200:
-        return response.text
-    raise Exception(f'request failed with status={response.status_code}')
+    return _get_text(f'{LIB_BASE_URL}/prodx/{name}', 'application/xml;charset=UTF-8')
 
 
 def get_product_info(name: str) -> Any:
@@ -45,8 +61,4 @@ def get_product_info(name: str) -> Any:
     str
         a JSON object
     """
-    headers = {'Accept': 'application/json;charset=UTF-8'}
-    response = requests.get(f'{LIB_BASE_URL}/prods/{name}', headers=headers)
-    if response.status_code == 200:
-        return response.json()
-    raise Exception(f'request failed with status={response.status_code}')
+    return json.loads(_get_text(f'{LIB_BASE_URL}/prods/{name}', 'application/json;charset=UTF-8'))
